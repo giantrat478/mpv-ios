@@ -1072,6 +1072,15 @@ jobs:
           PY
           grep -n "orientationButton\|toggleOrientationTapped\|setRuntimeOverride" mpv-ios/Player/iOSPlayerView.swift
 
+      - name: Bump app version
+        run: |
+          set -e
+          sed -i '' 's/MARKETING_VERSION = 1.0;/MARKETING_VERSION = 1.1.0;/g' mpv-ios.xcodeproj/project.pbxproj
+          sed -i '' 's/CURRENT_PROJECT_VERSION = 1;/CURRENT_PROJECT_VERSION = 2;/g' mpv-ios.xcodeproj/project.pbxproj
+          grep -q 'MARKETING_VERSION = 1.1.0;' mpv-ios.xcodeproj/project.pbxproj
+          grep -q 'CURRENT_PROJECT_VERSION = 2;' mpv-ios.xcodeproj/project.pbxproj
+          grep -n 'MARKETING_VERSION\|CURRENT_PROJECT_VERSION' mpv-ios.xcodeproj/project.pbxproj
+
       - name: Show Xcode version
         run: |
           xcodebuild -version
