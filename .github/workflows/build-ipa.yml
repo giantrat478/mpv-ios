@@ -970,11 +970,12 @@ jobs:
               "\n"
               "    private func updateOrientationButtonIcon() {\n"
               "        let isLandscape = view.bounds.width > view.bounds.height\n"
-              "        let symbol = isLandscape ? \"rectangle.portrait\" : \"rectangle.landscape\"\n"
+              "        let symbol = isLandscape ? \"rectangle.portrait.rotate\" : \"rectangle.landscape.rotate\"\n"
               "        guard symbol != orientationButtonSymbol else { return }\n"
               "        orientationButtonSymbol = symbol\n"
               "        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)\n"
-              "        orientationButton.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)\n"
+              "        let img = UIImage(systemName: symbol, withConfiguration: cfg) ?? UIImage(systemName: \"arrow.clockwise\", withConfiguration: cfg)\n"
+              "        orientationButton.setImage(img, for: .normal)\n"
               "    }\n"
           )
           assert s.count(old) == 1, "gearButton anchor not unique"
@@ -1072,13 +1073,501 @@ jobs:
           PY
           grep -n "orientationButton\|toggleOrientationTapped\|setRuntimeOverride" mpv-ios/Player/iOSPlayerView.swift
 
+      - name: Add more player settings
+        run: |
+          set -e
+          cat > "$RUNNER_TEMP/playback_settings.swift" <<'PLAYBACK_EOF'
+          struct PlaybackSettingsView: View {
+              @AppStorage("defaultSpeed") private var defaultSpeed: Double = 1.0
+              @AppStorage("lockLandscape") private var lockLandscape: Bool = true
+              @AppStorage("showFileTitle") private var showFileTitle: Bool = true
+              @AppStorage("skipForwardSeconds") private var skipForward: Int = 10
+              @AppStorage("skipBackwardSeconds") private var skipBackward: Int = 10
+              @AppStorage("resumePlayback") private var resumePlayback: Bool = true
+              @AppStorage("rememberSpeed") private var rememberSpeed: Bool = false
+              @AppStorage("loopPlayback") private var loopPlayback: Bool = false
+              @AppStorage("keepScreenOn") private var keepScreenOn: Bool = true
+              @State private var showResumeCleared = false
+
+              var body: some View {
+                  List {
+                      Section {
+                          HStack {
+                              Text("默认倍速")
+                              Spacer()
+                              Picker("", selection: $defaultSpeed) {
+                                  Text("0.5×").tag(0.5)
+                                  Text("0.75×").tag(0.75)
+                                  Text("1×").tag(1.0)
+                                  Text("1.25×").tag(1.25)
+                                  Text("1.5×").tag(1.5)
+                                  Text("2×").tag(2.0)
+                              }
+                              .pickerStyle(.menu)
+                          }
+                          Toggle("锁定横屏", isOn: $lockLandscape)
+                          Toggle("显示文件名", isOn: $showFileTitle)
+                          Toggle("播放时屏幕常亮", isOn: $keepScreenOn)
+                      } header: {
+                          Text("通用")
+                      } footer: {
+                          Text("锁定横屏会让播放器保持横屏显示；竖屏播放时可用右下角旋转按钮切回横屏。")
+                      }
+
+                      Section {
+                          Toggle("继续上次播放进度", isOn: $resumePlayback)
+                          Toggle("记住上次播放倍速", isOn: $rememberSpeed)
+                          Toggle("循环播放当前视频", isOn: $loopPlayback)
+                          Button("清除全部播放进度记录") {
+                              let ud = UserDefaults.standard
+                              for key in ud.dictionaryRepresentation().keys where key.hasPrefix("resume_") {
+                                  ud.removeObject(forKey: key)
+                              }
+                              showResumeCleared = true
+                          }
+                          .foregroundStyle(.red)
+                      } header: {
+                          Text("播放行为")
+                      } footer: {
+                          Text("关闭「继续上次播放进度」后，每个视频都从头开始播放。")
+                      }
+
+                      Section {
+                          HStack {
+                              Text("快进")
+                              Spacer()
+                              Picker("", selection: $skipForward) {
+                                  Text("5秒").tag(5)
+                                  Text("10秒").tag(10)
+                                  Text("15秒").tag(15)
+                                  Text("30秒").tag(30)
+                              }
+                              .pickerStyle(.menu)
+                          }
+                          HStack {
+                              Text("快退")
+                              Spacer()
+                              Picker("", selection: $skipBackward) {
+                                  Text("5秒").tag(5)
+                                  Text("10秒").tag(10)
+                                  Text("15秒").tag(15)
+                                  Text("30秒").tag(30)
+                              }
+                              .pickerStyle(.menu)
+                          }
+                      } header: {
+                          Text("快进快退间隔")
+                      }
+                  }
+                  .navigationTitle("播放")
+                  .tint(Color("AccentColor"))
+                  .alert("已清除全部播放进度记录", isPresented: $showResumeCleared) {
+                      Button("好", role: .cancel) {}
+                  }
+              }
+          }
+          PLAYBACK_EOF
+          python3 - "$RUNNER_TEMP/playback_settings.swift" <<'PY'
+          import pathlib, sys
+
+          # 1. Settings page: replace the whole PlaybackSettingsView with the expanded Chinese version
+          playback = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip("\n")
+          sp = pathlib.Path("mpv-ios/views/SettingsView.swift")
+          ss = sp.read_text(encoding="utf-8")
+          start = ss.index("struct PlaybackSettingsView: View {")
+          end = ss.index("struct DecoderSettingsView: View {")
+          ss = ss[:start] + playback + "\n\n" + ss[end:]
+          sp.write_text(ss, encoding="utf-8")
+          assert sp.read_text(encoding="utf-8").count("struct PlaybackSettingsView: View {") == 1
+
+          # 2. Renderer: loop-file support
+          rp = pathlib.Path("shared/Player/MPVLayerRenderer.swift")
+          rs = rp.read_text(encoding="utf-8")
+          old = (
+              "    func setDeinterlace(_ enabled: Bool) {\n"
+              "        setProperty(name: \"deinterlace\", value: enabled ? \"yes\" : \"no\")\n"
+              "    }\n"
+          )
+          new = old + (
+              "\n"
+              "    func setLoopFile(_ enabled: Bool) {\n"
+              "        setProperty(name: \"loop-file\", value: enabled ? \"inf\" : \"no\")\n"
+              "    }\n"
+          )
+          assert rs.count(old) == 1, "setDeinterlace anchor not unique"
+          rs = rs.replace(old, new)
+          rp.write_text(rs, encoding="utf-8")
+
+          # 3. Player: apply loop setting, keep-screen-on, and remember-speed option
+          p = pathlib.Path("mpv-ios/Player/iOSPlayerView.swift")
+          s = p.read_text(encoding="utf-8")
+
+          old = (
+              "        // User-Agent\n"
+              "        if let agent = ud.string(forKey: \"networkUserAgent\"), !agent.isEmpty {\n"
+              "            renderer.setUserAgent(agent)\n"
+              "        }\n"
+              "    }\n"
+          )
+          new = (
+              "        // User-Agent\n"
+              "        if let agent = ud.string(forKey: \"networkUserAgent\"), !agent.isEmpty {\n"
+              "            renderer.setUserAgent(agent)\n"
+              "        }\n"
+              "        // Loop current file (default off)\n"
+              "        let loopEnabled = (ud.object(forKey: \"loopPlayback\") as? Bool) ?? false\n"
+              "        renderer.setLoopFile(loopEnabled)\n"
+              "    }\n"
+          )
+          assert s.count(old) == 1, "applyStoredSettings anchor not unique"
+          s = s.replace(old, new)
+
+          old = (
+              "    override func viewDidAppear(_ animated: Bool) {\n"
+              "        super.viewDidAppear(animated)\n"
+              "        PlayerOrientation.applyToScene(view.window?.windowScene)\n"
+              "        setNeedsUpdateOfSupportedInterfaceOrientations()\n"
+              "    }\n"
+          )
+          new = (
+              "    override func viewDidAppear(_ animated: Bool) {\n"
+              "        super.viewDidAppear(animated)\n"
+              "        PlayerOrientation.applyToScene(view.window?.windowScene)\n"
+              "        setNeedsUpdateOfSupportedInterfaceOrientations()\n"
+              "        let keepOn = (UserDefaults.standard.object(forKey: \"keepScreenOn\") as? Bool) ?? true\n"
+              "        UIApplication.shared.isIdleTimerDisabled = keepOn\n"
+              "    }\n"
+          )
+          assert s.count(old) == 1, "viewDidAppear anchor not unique"
+          s = s.replace(old, new)
+
+          old = (
+              "    override func viewWillDisappear(_ animated: Bool) {\n"
+              "        super.viewWillDisappear(animated)\n"
+          )
+          new = old + "        UIApplication.shared.isIdleTimerDisabled = false\n"
+          assert s.count(old) == 1, "viewWillDisappear anchor not unique"
+          s = s.replace(old, new)
+
+          old = (
+              "        // Apply default playback speed\n"
+              "        let speed = (ud.object(forKey: \"defaultSpeed\") as? Double) ?? 1.0\n"
+              "        if speed != 1.0 { renderer.setSpeed(speed) }\n"
+          )
+          new = (
+              "        // Apply default playback speed (or last used speed when enabled)\n"
+              "        let rememberSpeed = (ud.object(forKey: \"rememberSpeed\") as? Bool) ?? false\n"
+              "        let speed: Double\n"
+              "        if rememberSpeed, ud.object(forKey: \"playbackSpeed\") != nil {\n"
+              "            speed = ud.double(forKey: \"playbackSpeed\")\n"
+              "        } else {\n"
+              "            speed = (ud.object(forKey: \"defaultSpeed\") as? Double) ?? 1.0\n"
+              "        }\n"
+              "        if speed != 1.0 { renderer.setSpeed(speed) }\n"
+          )
+          assert s.count(old) == 1, "speed apply anchor not unique"
+          s = s.replace(old, new)
+
+          p.write_text(s, encoding="utf-8")
+          out = p.read_text(encoding="utf-8")
+          assert "setLoopFile" in out and "isIdleTimerDisabled" in out and "rememberSpeed" in out
+          assert out.count("(") == out.count(")") and out.count("{") == out.count("}") and out.count("[") == out.count("]"), "bracket mismatch"
+          print("player settings patched:", len(out.splitlines()), "lines")
+          PY
+          grep -n "setLoopFile\|isIdleTimerDisabled\|rememberSpeed" mpv-ios/Player/iOSPlayerView.swift shared/Player/MPVLayerRenderer.swift
+
+      - name: Add subtitle audio video settings
+        run: |
+          set -e
+          cat > "$RUNNER_TEMP/extra_settings_pages.swift" <<'PAGES_EOF'
+
+          // MARK: - Subtitle / Audio / Video settings (Chinese)
+
+          struct SubtitleSettingsView: View {
+              @AppStorage("subtitleScale") private var subtitleScale: Double = 1.0
+              @AppStorage("subtitlePosition") private var subtitlePosition: Int = 0
+              @AppStorage("subtitleDelaySeconds") private var subtitleDelay: Double = 0.0
+
+              var body: some View {
+                  List {
+                      Section {
+                          HStack {
+                              Text("字幕大小")
+                              Spacer()
+                              Text(String(format: "%.1f×", subtitleScale))
+                                  .foregroundStyle(.secondary)
+                              Stepper("", value: $subtitleScale, in: 0.5...2.5, step: 0.1)
+                                  .labelsHidden()
+                          }
+                          HStack {
+                              Text("字幕位置")
+                              Spacer()
+                              Text("\(subtitlePosition)")
+                                  .foregroundStyle(.secondary)
+                              Stepper("", value: $subtitlePosition, in: 0...100, step: 5)
+                                  .labelsHidden()
+                          }
+                      } header: {
+                          Text("显示")
+                      } footer: {
+                          Text("位置数值越大，字幕越靠上。")
+                      }
+
+                      Section {
+                          HStack {
+                              Text("字幕延迟")
+                              Spacer()
+                              Text(String(format: "%.2fs", subtitleDelay))
+                                  .foregroundStyle(.secondary)
+                              Stepper("", value: $subtitleDelay, in: -20...20, step: 0.25)
+                                  .labelsHidden()
+                          }
+                      } header: {
+                          Text("同步")
+                      } footer: {
+                          Text("正值让字幕延后出现，负值让字幕提前出现。")
+                      }
+                  }
+                  .navigationTitle("字幕")
+                  .tint(Color("AccentColor"))
+              }
+          }
+
+          struct AudioSettingsView: View {
+              @AppStorage("audioDelaySeconds") private var audioDelay: Double = 0.0
+
+              var body: some View {
+                  List {
+                      Section {
+                          HStack {
+                              Text("音频延迟")
+                              Spacer()
+                              Text(String(format: "%.2fs", audioDelay))
+                                  .foregroundStyle(.secondary)
+                              Stepper("", value: $audioDelay, in: -10...10, step: 0.1)
+                                  .labelsHidden()
+                          }
+                      } header: {
+                          Text("同步")
+                      } footer: {
+                          Text("正值让声音延后，负值让声音提前，用于修正音画不同步。")
+                      }
+                  }
+                  .navigationTitle("音频")
+                  .tint(Color("AccentColor"))
+              }
+          }
+
+          struct VideoSettingsView: View {
+              @AppStorage("defaultFillVideo") private var defaultFillVideo: Bool = false
+
+              var body: some View {
+                  List {
+                      Section {
+                          Toggle("默认铺满屏幕（裁剪）", isOn: $defaultFillVideo)
+                      } header: {
+                          Text("画面")
+                      } footer: {
+                          Text("开启后新打开的视频默认铺满屏幕并裁剪边缘；播放时仍可用双指捏合切换适应/铺满。")
+                      }
+                  }
+                  .navigationTitle("画面")
+                  .tint(Color("AccentColor"))
+              }
+          }
+          PAGES_EOF
+          python3 - "$RUNNER_TEMP/extra_settings_pages.swift" <<'PY'
+          import pathlib, sys
+
+          pages = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip("\n")
+
+          # 1. Settings home: add links to the new pages (after Gestures link)
+          sp = pathlib.Path("mpv-ios/views/SettingsView.swift")
+          ss = sp.read_text(encoding="utf-8")
+          old = (
+              "                    NavigationLink(destination: GesturesSettingsView()) {\n"
+              "                        Label(\"手势\", systemImage: \"hand.tap\")\n"
+              "                    }\n"
+          )
+          new = old + (
+              "                    NavigationLink(destination: SubtitleSettingsView()) {\n"
+              "                        Label(\"字幕\", systemImage: \"captions.bubble\")\n"
+              "                    }\n"
+              "                    NavigationLink(destination: AudioSettingsView()) {\n"
+              "                        Label(\"音频\", systemImage: \"waveform\")\n"
+              "                    }\n"
+              "                    NavigationLink(destination: VideoSettingsView()) {\n"
+              "                        Label(\"画面\", systemImage: \"aspectratio\")\n"
+              "                    }\n"
+          )
+          assert ss.count(old) == 1, "Gestures link anchor not unique"
+          ss = ss.replace(old, new)
+          ss = ss.rstrip("\n") + "\n" + pages + "\n"
+          sp.write_text(ss, encoding="utf-8")
+          out = sp.read_text(encoding="utf-8")
+          for name in ("struct SubtitleSettingsView: View {", "struct AudioSettingsView: View {", "struct VideoSettingsView: View {"):
+              assert out.count(name) == 1, name + " missing"
+          assert out.count("(") == out.count(")") and out.count("{") == out.count("}") and out.count("[") == out.count("]"), "SettingsView bracket mismatch"
+
+          # 2. Renderer: audio-delay support
+          rp = pathlib.Path("shared/Player/MPVLayerRenderer.swift")
+          rs = rp.read_text(encoding="utf-8")
+          old = (
+              "    func setSubtitleDelay(_ seconds: Double) {\n"
+              "        let clamped = max(-20.0, min(20.0, seconds))\n"
+              "        setProperty(name: \"sub-delay\", value: String(clamped))\n"
+              "    }\n"
+          )
+          new = old + (
+              "\n"
+              "    func setAudioDelay(_ seconds: Double) {\n"
+              "        let clamped = max(-10.0, min(10.0, seconds))\n"
+              "        setProperty(name: \"audio-delay\", value: String(clamped))\n"
+              "    }\n"
+          )
+          assert rs.count(old) == 1, "setSubtitleDelay anchor not unique"
+          rs = rs.replace(old, new)
+          rp.write_text(rs, encoding="utf-8")
+
+          # 3. Player: apply subtitle delay / audio delay on start, default fill mode
+          p = pathlib.Path("mpv-ios/Player/iOSPlayerView.swift")
+          s = p.read_text(encoding="utf-8")
+
+          old = (
+              "        // Loop current file (default off)\n"
+              "        let loopEnabled = (ud.object(forKey: \"loopPlayback\") as? Bool) ?? false\n"
+              "        renderer.setLoopFile(loopEnabled)\n"
+              "    }\n"
+          )
+          new = (
+              "        // Loop current file (default off)\n"
+              "        let loopEnabled = (ud.object(forKey: \"loopPlayback\") as? Bool) ?? false\n"
+              "        renderer.setLoopFile(loopEnabled)\n"
+              "        // Subtitle delay (default 0)\n"
+              "        let subDelay = (ud.object(forKey: \"subtitleDelaySeconds\") as? Double) ?? 0.0\n"
+              "        renderer.setSubtitleDelay(subDelay)\n"
+              "        // Audio delay (default 0)\n"
+              "        let audioDelay = (ud.object(forKey: \"audioDelaySeconds\") as? Double) ?? 0.0\n"
+              "        renderer.setAudioDelay(audioDelay)\n"
+              "    }\n"
+          )
+          assert s.count(old) == 1, "applyStoredSettings tail anchor not unique"
+          s = s.replace(old, new)
+
+          old = (
+              "        displayLayer.frame = videoContainer.bounds\n"
+              "        displayLayer.videoGravity = .resizeAspect\n"
+              "        displayLayer.backgroundColor = UIColor.black.cgColor\n"
+          )
+          new = (
+              "        let fillDefault = (UserDefaults.standard.object(forKey: \"defaultFillVideo\") as? Bool) ?? false\n"
+              "        isZoomFill = fillDefault\n"
+              "        displayLayer.frame = videoContainer.bounds\n"
+              "        displayLayer.videoGravity = fillDefault ? .resizeAspectFill : .resizeAspect\n"
+              "        displayLayer.backgroundColor = UIColor.black.cgColor\n"
+          )
+          assert s.count(old) == 1, "setupLayout gravity anchor not unique"
+          s = s.replace(old, new)
+
+          p.write_text(s, encoding="utf-8")
+          out = p.read_text(encoding="utf-8")
+          assert "setAudioDelay" in out and "defaultFillVideo" in out and "subtitleDelaySeconds" in out
+          assert out.count("(") == out.count(")") and out.count("{") == out.count("}") and out.count("[") == out.count("]"), "player bracket mismatch"
+          print("extra settings pages patched:", len(out.splitlines()), "lines")
+          PY
+          grep -n "SubtitleSettingsView\|AudioSettingsView\|VideoSettingsView" mpv-ios/views/SettingsView.swift | head
+
+      - name: Add HDR display mode settings
+        run: |
+          set -e
+          cat > "$RUNNER_TEMP/hdr_settings_page.swift" <<'HDR_EOF'
+
+          // MARK: - HDR settings (Chinese)
+
+          struct HDRSettingsView: View {
+              @AppStorage("hdrDynamicRange") private var hdrDynamicRange: String = "automatic"
+
+              var body: some View {
+                  List {
+                      Section {
+                          Picker("HDR 显示模式", selection: $hdrDynamicRange) {
+                              Text("自动（推荐）").tag("automatic")
+                              Text("高动态范围").tag("high")
+                              Text("受限 HDR").tag("constrainedHigh")
+                              Text("标准 SDR").tag("standard")
+                          }
+                      } header: {
+                          Text("高动态范围")
+                      } footer: {
+                          Text("自动：由系统根据屏幕与内容决定显示方式，通常效果最好。\n高动态范围：尽量使用屏幕的全部 HDR 亮度，高光更亮。\n受限 HDR：保留 HDR，但限制亮度，避免刺眼或与其他界面不协调。\n标准 SDR：把 HDR 内容压缩到 SDR 亮度显示，最省电，但高光层次会减少。\n\nHDR 视频需要开启「硬件解码」（设置 → 解码器）才能保留 HDR 信息。")
+                      }
+                  }
+                  .navigationTitle("HDR")
+                  .tint(Color("AccentColor"))
+              }
+          }
+          HDR_EOF
+          python3 - "$RUNNER_TEMP/hdr_settings_page.swift" <<'PY'
+          import pathlib, sys
+
+          page = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip("\n")
+
+          # 1. Settings home: add HDR link after Video link
+          sp = pathlib.Path("mpv-ios/views/SettingsView.swift")
+          ss = sp.read_text(encoding="utf-8")
+          old = (
+              "                    NavigationLink(destination: VideoSettingsView()) {\n"
+              "                        Label(\"画面\", systemImage: \"aspectratio\")\n"
+              "                    }\n"
+          )
+          new = old + (
+              "                    NavigationLink(destination: HDRSettingsView()) {\n"
+              "                        Label(\"HDR\", systemImage: \"sun.max\")\n"
+              "                    }\n"
+          )
+          assert ss.count(old) == 1, "Video link anchor not unique"
+          ss = ss.replace(old, new)
+          ss = ss.rstrip("\n") + "\n" + page + "\n"
+          sp.write_text(ss, encoding="utf-8")
+          out = sp.read_text(encoding="utf-8")
+          assert out.count("struct HDRSettingsView: View {") == 1, "HDRSettingsView missing"
+          assert out.count("hdrDynamicRange") >= 2, "hdrDynamicRange missing"
+          assert out.count("(") == out.count(")") and out.count("{") == out.count("}") and out.count("[") == out.count("]"), "SettingsView bracket mismatch"
+
+          # 2. Player: apply preferredDynamicRange when setting up display layer
+          vp = pathlib.Path("mpv-ios/Player/iOSPlayerView.swift")
+          vs = vp.read_text(encoding="utf-8")
+          old = "        displayLayer.backgroundColor = UIColor.black.cgColor\n"
+          new = old + (
+              "        // HDR display mode (CALayer.preferredDynamicRange, iOS 26+)\n"
+              "        switch (UserDefaults.standard.string(forKey: \"hdrDynamicRange\") ?? \"automatic\") {\n"
+              "        case \"high\":\n"
+              "            displayLayer.preferredDynamicRange = .high\n"
+              "        case \"constrainedHigh\":\n"
+              "            displayLayer.preferredDynamicRange = .constrainedHigh\n"
+              "        case \"standard\":\n"
+              "            displayLayer.preferredDynamicRange = .standard\n"
+              "        default:\n"
+              "            displayLayer.preferredDynamicRange = .automatic\n"
+              "        }\n"
+          )
+          assert vs.count(old) == 1, "displayLayer background anchor not unique"
+          vs = vs.replace(old, new)
+          vp.write_text(vs, encoding="utf-8")
+          vout = vp.read_text(encoding="utf-8")
+          assert vout.count("preferredDynamicRange = .high") == 1, "HDR mode patch missing"
+          assert vout.count("preferredDynamicRange = .standard") == 1, "HDR standard patch missing"
+          assert vout.count("(") == vout.count(")") and vout.count("{") == vout.count("}") and vout.count("[") == vout.count("]"), "iOSPlayerView bracket mismatch"
+          print("HDR settings added: SettingsView", len(out.splitlines()), "lines, iOSPlayerView", len(vout.splitlines()), "lines")
+          PY
+
       - name: Bump app version
         run: |
           set -e
-          sed -i '' 's/MARKETING_VERSION = 1.0;/MARKETING_VERSION = 1.1.0;/g' mpv-ios.xcodeproj/project.pbxproj
-          sed -i '' 's/CURRENT_PROJECT_VERSION = 1;/CURRENT_PROJECT_VERSION = 2;/g' mpv-ios.xcodeproj/project.pbxproj
-          grep -q 'MARKETING_VERSION = 1.1.0;' mpv-ios.xcodeproj/project.pbxproj
-          grep -q 'CURRENT_PROJECT_VERSION = 2;' mpv-ios.xcodeproj/project.pbxproj
+          sed -i '' 's/MARKETING_VERSION = 1.0;/MARKETING_VERSION = 1.2.0;/g' mpv-ios.xcodeproj/project.pbxproj
+          sed -i '' 's/CURRENT_PROJECT_VERSION = 1;/CURRENT_PROJECT_VERSION = 3;/g' mpv-ios.xcodeproj/project.pbxproj
+          grep -q 'MARKETING_VERSION = 1.2.0;' mpv-ios.xcodeproj/project.pbxproj
+          grep -q 'CURRENT_PROJECT_VERSION = 3;' mpv-ios.xcodeproj/project.pbxproj
           grep -n 'MARKETING_VERSION\|CURRENT_PROJECT_VERSION' mpv-ios.xcodeproj/project.pbxproj
 
       - name: Show Xcode version
