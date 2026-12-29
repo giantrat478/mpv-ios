@@ -48,10 +48,18 @@ jobs:
         run: |
           # 上游 MPVKit 产品里只有 Libmpv.framework 提供 mpv_* 头文件, 没有名为 MPVKit 的模块;
           # 源码只用到 mpv C API, 直接 import Libmpv
-          FILES=$(grep -rl --include='*.swift' '^import MPVKit' . || true)
-          echo "files: $FILES"
-          for f in $FILES; do perl -pi -e 's/^import MPVKit\s*$/import Libmpv/' "$f"; done
-          grep -rn --include='*.swift' '^import Libmpv' .
+          python3 - <<'PY'
+          import pathlib, re
+          for p in pathlib.Path('.').rglob('*.swift'):
+              s = p.read_text(encoding='utf-8')
+              if not re.search(r'(?m)^import MPVKit[ \t]*$', s):
+                  continue
+              # 只替换整行, 不用 \s* (会吃掉换行, 拼成 import Libmpvimport ...)
+              s = re.sub(r'(?m)^import MPVKit[ \t]*$', 'import Libmpv', s)
+              p.write_text(s, encoding='utf-8')
+              print('patched', p)
+          PY
+          head -8 shared/Player/MPVLayerRenderer.swift
 
       - name: Show Xcode version
         run: |
