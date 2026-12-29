@@ -44,10 +44,10 @@ jobs:
           PY
           grep -n "MPVKit" mpv-ios.xcodeproj/project.pbxproj | head -20
 
-      - name: Select latest stable Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
 
       - name: Resolve packages
         run: |
@@ -58,6 +58,8 @@ jobs:
 
       - name: Archive (unsigned)
         run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/out"
           # 目标系统低于 iOS 26 时，去掉下一行注释（MPVKit 最低支持 iOS 15）
           # sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 26.0;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' mpv-ios.xcodeproj/project.pbxproj
           xcodebuild -project mpv-ios.xcodeproj -scheme mpv-ios \
@@ -69,7 +71,36 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
+            DEVELOPMENT_TEAM="" 2>&1 | tee "$RUNNER_TEMP/out/build.log"
+
+      - name: Report build errors
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/out/build.log"
+          if [ ! -f "$LOG" ]; then
+            echo "::error::build.log not found"
+            exit 0
+          fi
+          ERRS=$(grep -nE "error:|fatal error:" "$LOG" | grep -vE "0 errors|errors, [0-9]+ warning" | head -8 || true)
+          {
+            echo "## xcodebuild errors"
+            echo '```'
+            printf '%s\n' "${ERRS:-<no error: line found>}"
+            echo '```'
+            echo "### tail"
+            echo '```'
+            tail -40 "$LOG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ERRS" ]; then
+            printf '%s\n' "$ERRS" | while IFS= read -r line; do
+              echo "::error title=swiftc::$line"
+            done
+          else
+            tail -8 "$LOG" | while IFS= read -r line; do
+              echo "::error title=log-tail::$line"
+            done
+          fi
 
       - name: Package IPA
         run: |
