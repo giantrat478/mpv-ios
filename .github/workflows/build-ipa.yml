@@ -944,78 +944,74 @@ jobs:
               }
           }
           ORIENT_EOF
-          cat > "$RUNNER_TEMP/controls_overlay.swift" <<'OVERLAY_EOF'
-          private struct ControlsOverlay: View {
-              @ObservedObject var model: PlayerControlsModel
+          python3 - <<'PY'
+          import pathlib
 
-              var body: some View {
-                  GeometryReader { geo in
-                      let isLandscape = geo.size.width > geo.size.height
-                      ZStack {
-                          // Top bar — close + PiP + rotate
-                          VStack(alignment: .leading, spacing: 8) {
-                              HStack(spacing: 12) {
-                                  GlassCircleButton(symbol: "xmark") { model.onClose?() }
-                                  GlassCircleButton(symbol: "pip.enter") { model.onPip?() }
-                                  GlassCircleButton(symbol: isLandscape ? "rectangle.portrait" : "rectangle.landscape") { model.onToggleOrientation?() }
-                                  Spacer()
-                              }
-                              .padding(.horizontal, 20)
-                              .padding(.top, 12)
-                              Spacer()
-                          }
-
-                          // Centre row — skip back / play-pause (or buffering spinner) / skip forward
-                          // Hidden only during the very first load; mid-playback buffering shows the spinner.
-                          if !model.isInitialLoading && !model.isScrubbing {
-                              HStack(spacing: 56) {
-                                  GlassCircleButton(symbol: "gobackward.\(model.skipBack)", size: 60, pointSize: 24) { model.onSkipBack?() }
-                                  if model.isLoading {
-                                      // Buffering: show a tappable spinner — tap still toggles play/pause
-                                      BufferingCircleButton(size: 90) { model.onPlayPause?() }
-                                  } else {
-                                      GlassCircleButton(
-                                          symbol: model.isPaused ? "play.fill" : "pause.fill",
-                                          size: 90,
-                                          pointSize: 38
-                                      ) { model.onPlayPause?() }
-                                  }
-                                  GlassCircleButton(symbol: "goforward.\(model.skipForward)", size: 60, pointSize: 24) { model.onSkipForward?() }
-                              }
-                          }
-                      }
-                      .frame(width: geo.size.width, height: geo.size.height)
-                      .opacity(model.isVisible ? 1 : 0)
-                      .animation(.easeInOut(duration: 0.25), value: model.isVisible)
-                  }
-              }
-          }
-          OVERLAY_EOF
-          python3 - "$RUNNER_TEMP/controls_overlay.swift" <<'PY'
-          import pathlib, sys
-
-          overlay = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip("\n")
           p = pathlib.Path("mpv-ios/Player/iOSPlayerView.swift")
           s = p.read_text(encoding="utf-8")
 
-          # 1. model: add onToggleOrientation closure
-          old = "    var onSkipForward: (() -> Void)?\n}"
-          new = "    var onSkipForward: (() -> Void)?\n    var onToggleOrientation: (() -> Void)?\n}"
-          assert s.count(old) == 1, "model anchor not unique"
+          # 1. rotate button in the bottom-right media options pill (before gear)
+          old = (
+              "        b.addTarget(self, action: #selector(gearTapped), for: .touchUpInside)\n"
+              "        return b\n"
+              "    }()\n"
+          )
+          new = old + (
+              "\n"
+              "    private lazy var orientationButton: UIButton = {\n"
+              "        let b = UIButton(type: .system)\n"
+              "        b.translatesAutoresizingMaskIntoConstraints = false\n"
+              "        b.tintColor = .white\n"
+              "        b.addTarget(self, action: #selector(toggleOrientationTapped), for: .touchUpInside)\n"
+              "        return b\n"
+              "    }()\n"
+              "\n"
+              "    private var orientationButtonSymbol = \"\"\n"
+              "\n"
+              "    private func updateOrientationButtonIcon() {\n"
+              "        let isLandscape = view.bounds.width > view.bounds.height\n"
+              "        let symbol = isLandscape ? \"rectangle.portrait\" : \"rectangle.landscape\"\n"
+              "        guard symbol != orientationButtonSymbol else { return }\n"
+              "        orientationButtonSymbol = symbol\n"
+              "        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)\n"
+              "        orientationButton.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)\n"
+              "    }\n"
+          )
+          assert s.count(old) == 1, "gearButton anchor not unique"
           s = s.replace(old, new)
 
-          # 2. ControlsOverlay: replace whole struct with GeometryReader-aware version
-          start = s.index("private struct ControlsOverlay: View {")
-          end = s.index("// MARK: - Native Volume Slider (MPVolumeView)")
-          s = s[:start] + overlay + "\n\n" + s[end:]
-
-          # 3. wire the callback
-          old = "        controls.onSkipForward = { [weak self] in self?.skipForwardTapped() }\n"
-          new = old + "        controls.onToggleOrientation = { [weak self] in self?.toggleOrientationTapped() }\n"
-          assert s.count(old) == 1, "wiring anchor not unique"
+          # 2. add the button to the pill stack
+          old = "        let buttonStack = UIStackView(arrangedSubviews: [subtitleButton, audioButton, gearButton])\n"
+          new = "        let buttonStack = UIStackView(arrangedSubviews: [subtitleButton, audioButton, orientationButton, gearButton])\n"
+          assert s.count(old) == 1, "buttonStack anchor not unique"
           s = s.replace(old, new)
 
-          # 4. add toggle handler after skipForwardTapped
+          # 3. widen the pill from 3 to 4 buttons (44pt each + 8pt padding)
+          old = "            mediaOptionsContainer.widthAnchor.constraint(equalToConstant: 140),\n"
+          new = "            mediaOptionsContainer.widthAnchor.constraint(equalToConstant: 184),\n"
+          assert s.count(old) == 1, "pill width anchor not unique"
+          s = s.replace(old, new)
+
+          # 4. keep the rotate icon in sync with the current orientation
+          old = (
+              "            grad.frame = controlsOverlayView.bounds\n"
+              "        }\n"
+              "        CATransaction.commit()\n"
+              "        updateSubtitleZoomAdaption()\n"
+              "    }\n"
+          )
+          new = (
+              "            grad.frame = controlsOverlayView.bounds\n"
+              "        }\n"
+              "        CATransaction.commit()\n"
+              "        updateSubtitleZoomAdaption()\n"
+              "        updateOrientationButtonIcon()\n"
+              "    }\n"
+          )
+          assert s.count(old) == 1, "viewDidLayoutSubviews anchor not unique"
+          s = s.replace(old, new)
+
+          # 5. toggle handler after skipForwardTapped
           old = (
               "    @objc private func skipForwardTapped() {\n"
               "        renderer.seek(by: Double(controls.skipForward))\n"
@@ -1023,24 +1019,41 @@ jobs:
           )
           new = old + (
               "\n"
-              "    private func toggleOrientationTapped() {\n"
-              "        guard let scene = view.window?.windowScene else { return }\n"
-              "        let current = scene.effectiveGeometry.interfaceOrientation\n"
-              "        if current.isLandscape {\n"
-              "            PlayerOrientation.setRuntimeOverride(.portrait)\n"
-              "            setNeedsUpdateOfSupportedInterfaceOrientations()\n"
-              "            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }\n"
-              "        } else {\n"
-              "            PlayerOrientation.setRuntimeOverride(.landscape)\n"
-              "            setNeedsUpdateOfSupportedInterfaceOrientations()\n"
-              "            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }\n"
+              "    @objc private func toggleOrientationTapped() {\n"
+              "        guard view.window?.windowScene != nil else { return }\n"
+              "        let isLandscape = view.bounds.width > view.bounds.height\n"
+              "        PlayerOrientation.setRuntimeOverride(isLandscape ? .portrait : .landscape)\n"
+              "        orientationRequestToken += 1\n"
+              "        let token = orientationRequestToken\n"
+              "        setNeedsUpdateOfSupportedInterfaceOrientations()\n"
+              "        parent?.setNeedsUpdateOfSupportedInterfaceOrientations()\n"
+              "        presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()\n"
+              "        DispatchQueue.main.async { [weak self] in\n"
+              "            guard let self, token == self.orientationRequestToken, let scene = self.view.window?.windowScene else { return }\n"
+              "            self.setNeedsUpdateOfSupportedInterfaceOrientations()\n"
+              "            PlayerOrientation.applyToScene(scene)\n"
+              "        }\n"
+              "        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in\n"
+              "            guard let self, token == self.orientationRequestToken, let scene = self.view.window?.windowScene else { return }\n"
+              "            let nowLandscape = self.view.bounds.width > self.view.bounds.height\n"
+              "            let wantLandscape = PlayerOrientation.supported != .portrait\n"
+              "            if nowLandscape != wantLandscape {\n"
+              "                self.setNeedsUpdateOfSupportedInterfaceOrientations()\n"
+              "                PlayerOrientation.applyToScene(scene)\n"
+              "            }\n"
               "        }\n"
               "    }\n"
           )
           assert s.count(old) == 1, "skipForwardTapped anchor not unique"
           s = s.replace(old, new)
 
-          # 5. clear runtime override when the player goes away
+          # 6. stored retry token next to the controls model
+          old = "    private let controls: PlayerControlsModel\n"
+          new = "    private let controls: PlayerControlsModel\n    private var orientationRequestToken = 0\n"
+          assert s.count(old) == 1, "controls model anchor not unique"
+          s = s.replace(old, new)
+
+          # 7. clear runtime override when the player goes away
           old = (
               "    override func viewWillDisappear(_ animated: Bool) {\n"
               "        super.viewWillDisappear(animated)\n"
@@ -1051,13 +1064,13 @@ jobs:
 
           p.write_text(s, encoding="utf-8")
           out = p.read_text(encoding="utf-8")
-          assert out.count("onToggleOrientation") == 3, "onToggleOrientation refs"
-          assert out.count("private struct ControlsOverlay: View {") == 1, "ControlsOverlay duplicate"
-          assert "toggleOrientationTapped" in out, "toggle handler missing"
+          assert out.count("orientationButton") >= 5, "orientationButton refs"
+          assert out.count("toggleOrientationTapped") == 2, "toggle handler refs"
           assert out.count("(") == out.count(")") and out.count("{") == out.count("}") and out.count("[") == out.count("]"), "bracket mismatch"
-          print("orientation button patched:", len(out.splitlines()), "lines")
+          assert out.count("struct ControlsOverlay") == 1 and "GeometryReader" not in out.split("private struct ControlsOverlay")[1].split("private struct VolumeSlider")[0], "ControlsOverlay should stay untouched"
+          print("orientation button patched (bottom-right pill):", len(out.splitlines()), "lines")
           PY
-          grep -n "onToggleOrientation\|toggleOrientationTapped\|setRuntimeOverride" mpv-ios/Player/iOSPlayerView.swift
+          grep -n "orientationButton\|toggleOrientationTapped\|setRuntimeOverride" mpv-ios/Player/iOSPlayerView.swift
 
       - name: Show Xcode version
         run: |
