@@ -8,6 +8,7 @@ jobs:
     # macos-latest 现在是 arm64(M1) 镜像, 排不上队会被 15 分钟超时取消;
     # 改用 Intel 镜像(4 核 14GB), 排队更稳, 也满足工程 26.0 部署目标的 Xcode 26 要求
     runs-on: macos-26-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -42,7 +43,7 @@ jobs:
           open(p, "w", encoding="utf-8").write(s)
           print("patched")
           PY
-          grep -n "MPVKit" mpv-ios.xcodeproj/project.pbxproj | head -20
+          grep -n "MPVKit" mpv-ios.xcodeproj/project.pbxproj | sed -n '1,20p'
 
       - name: Point MPVKit import at Libmpv module
         run: |
@@ -59,7 +60,158 @@ jobs:
               p.write_text(s, encoding='utf-8')
               print('patched', p)
           PY
-          head -8 shared/Player/MPVLayerRenderer.swift
+          find . -name MPVLayerRenderer.swift -not -path './.git/*' -exec head -8 {} \;
+
+      - name: Localize UI strings to Chinese
+        run: |
+          # 只替换带双引号的完整字面量; 任一对照项命中 0 次即失败, 防止上游改动后悄然漏翻
+          python3 - <<'PY'
+          import pathlib
+
+          UI = [
+              ("Home", "首页"),
+              ("Browse", "浏览"),
+              ("Settings", "设置"),
+              ("Open Local File", "打开本地文件"),
+              ("Play URL", "播放链接"),
+              ("Enter URL", "输入链接"),
+              ("Play", "播放"),
+              ("Paste from Clipboard", "从剪贴板粘贴"),
+              ("Player", "播放器"),
+              ("Configure playback behaviour and hardware decoding preferences.", "配置播放行为与硬件解码选项。"),
+              ("Connectivity", "网络与连接"),
+              ("HTTP headers, proxy, and stream buffering options.", "HTTP 请求头、代理与流媒体缓冲选项。"),
+              ("Info", "信息"),
+              ("About", "关于"),
+              ("Zoom", "缩放"),
+              ("Pinch to Zoom (fill)", "双指缩放（铺满屏幕）"),
+              ("Pinch to switch between fit and fill (crop) video modes.", "双指捏合可在适应屏幕与铺满（裁剪）模式间切换。"),
+              ("Hold to Speed", "长按倍速"),
+              ("Hold Speed", "长按倍速值"),
+              ("Hold Gesture", "长按手势"),
+              ("Long\u2011press on the video to temporarily change playback speed. The indicator auto\u2011hides after a few seconds.",
+               "长按视频可临时切换播放速度，指示器会在几秒后自动隐藏。"),
+              ("Swipe Brightness (left)", "左侧滑动调亮度"),
+              ("Swipe Volume (right)", "右侧滑动调音量"),
+              ("Vertical Swipes", "上下滑动"),
+              ("Swipe up/down on the left half to change screen brightness, and on the right half to change system volume.",
+               "在屏幕左半部分上下滑动调节亮度，右半部分调节系统音量。"),
+              ("Gestures", "手势"),
+              ("Default Speed", "默认速度"),
+              ("Lock to Landscape", "锁定横屏"),
+              ("Show File Name", "显示文件名"),
+              ("General", "通用"),
+              ("Lock to Landscape forces the player to stay in landscape orientation.", "开启后播放器将始终保持横屏。"),
+              ("Skip Forward", "快进"),
+              ("Skip Backward", "快退"),
+              ("Skip Intervals", "快进/快退间隔"),
+              ("Playback", "播放"),
+              ("Hardware Decoding", "硬件解码"),
+              ("Deinterlace", "去隔行"),
+              ("Video", "视频"),
+              ("Hardware decoding offloads video decode to the GPU. Disable if you see artefacts.",
+               "硬件解码将解码任务交给 GPU，若画面出现异常请关闭。"),
+              ("Decoder", "解码器"),
+              ("Default", "默认"),
+              ("Cache Size", "缓存大小"),
+              ("Buffering", "缓冲"),
+              ("Larger caches improve streaming stability but use more memory.",
+               "更大的缓存可提升流媒体播放稳定性，但会占用更多内存。"),
+              ("Network", "网络"),
+              ("Version", "版本"),
+              ("Player Engine", "播放引擎"),
+              ("WiFi Transfer Active", "WiFi 传输已开启"),
+              ("WiFi Transfer", "WiFi 传输"),
+              ("Stop WiFi Transfer", "停止 WiFi 传输"),
+              ("Start the server to transfer files from another device", "启动服务器后，可从其他设备传输文件"),
+              ("Open the address below in any browser on the same network",
+               "在同一网络下的任意浏览器中打开下面的地址"),
+              ("Address copied to clipboard", "地址已复制到剪贴板"),
+              ("Copied!", "已复制！"),
+              ("Copy Address", "复制地址"),
+              ("Stop Server", "停止服务器"),
+              ("Start Server", "启动服务器"),
+              ("Files are saved to Documents/MPV", "文件保存到 Documents/MPV"),
+              ("Done", "完成"),
+              ("Refresh", "刷新"),
+              ("View", "视图"),
+              ("List", "列表"),
+              ("Grid", "网格"),
+              ("Options", "选项"),
+              ("Transfers", "传输"),
+              ("Documents", "文档"),
+              ("Delete", "删除"),
+              ("Share", "分享"),
+              ("No files found", "未找到文件"),
+              ("Import files via Home \u2192 Open Local File", "请通过「首页 \u2192 打开本地文件」导入文件"),
+              ("PLAYBACK", "播放"),
+              ("SUBTITLE", "字幕"),
+              ("Speed", "速度"),
+              ("Delay", "延迟"),
+              ("Size", "大小"),
+              ("Position", "位置"),
+              ("Subtitles", "字幕"),
+              ("Off", "关闭"),
+              ("Audio", "音频"),
+              ("No audio tracks", "无音轨"),
+              ("Track \\(trackId)", "轨道 \\(trackId)"),
+              ("Speed \u2022 %.2g\u00d7", "速度 \u2022 %.2g\u00d7"),
+              ("Slower (\u22120.25\u00d7)", "减速 (\u22120.25\u00d7)"),
+              ("Faster (+0.25\u00d7)", "加速 (+0.25\u00d7)"),
+              ("Reset to 1.0\u00d7", "恢复 1.0\u00d7"),
+              ("Progress", "进度"),
+          ]
+
+          # WiFi 传输网页(浏览器里显示)的可见文字, 按 Swift 源码片段直接替换
+          HTML = [
+              ("<h1>WiFi Transfer</h1>", "<h1>WiFi 传输</h1>"),
+              ("WiFi Transfer</title>", "WiFi 传输</title>"),
+              (">Drop video or audio files here<", ">将视频或音频文件拖到此处<"),
+              (">or tap to choose files<", ">或点击选择文件<"),
+              ("sub.textContent='Failed';", "sub.textContent='上传失败';"),
+              ("Upload more", "继续上传"),
+          ]
+
+          files = [p for r in ("mpv-ios", "shared") for p in pathlib.Path(r).rglob("*.swift")]
+          src = {p: p.read_text(encoding="utf-8") for p in files}
+          missing, total = [], 0
+          for en, zh in UI:
+              token, rep = '"' + en + '"', '"' + zh + '"'
+              hits = 0
+              for p, s in src.items():
+                  c = s.count(token)
+                  if c:
+                      src[p] = s.replace(token, rep)
+                      hits += c
+              if hits == 0:
+                  missing.append(en)
+              total += hits
+          if missing:
+              for m in missing:
+                  print("::error title=localize::no occurrence:", m)
+              raise SystemExit(1)
+
+          ht = 0
+          for p, s in src.items():
+              for en, zh in HTML:
+                  c = s.count(en)
+                  if c:
+                      s = s.replace(en, zh)  # 就地累积, 否则同一文件后面的替换会覆盖前面的
+                      ht += c
+              src[p] = s
+
+          for p, s in src.items():
+              p.write_text(s, encoding="utf-8")
+          print("localized", total, "UI literals,", ht, "HTML snippets across", len(files), "files")
+
+          # 回读抽查: 确认仍有英文核心标签则直接报错
+          check = "\n".join(p.read_text(encoding="utf-8") for p in files)
+          for word in ('Text("Settings")', 'Text("Home")', 'Text("Browse")', '.navigationTitle("Settings")'):
+              if word in check:
+                  print("::error title=localize::leftover:", word)
+                  raise SystemExit(1)
+          print("spot check passed")
+          PY
 
       - name: Show Xcode version
         run: |
@@ -111,26 +263,26 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$ERRS" ]; then
             printf '%s\n' "$ERRS" | while IFS= read -r line; do
-              echo "::error title=swiftc::$line"
+              echo "::error title=swiftc::${line//%/%25}"
             done
           else
             tail -8 "$LOG" | while IFS= read -r line; do
-              echo "::error title=log-tail::$line"
+              echo "::error title=log-tail::${line//%/%25}"
             done
           fi
 
       - name: Package IPA
         run: |
-          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | sed -n '1p')
           echo "APP=$APP"
           test -d "$APP"
           rm -rf "$RUNNER_TEMP/Payload"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$APP" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
-          zip -qry "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa" Payload
+          zip -qryX "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa" Payload
           ls -lh "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa"
-          unzip -l "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa" | head -15
+          unzip -l "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa" | sed -n '1,15p'
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
