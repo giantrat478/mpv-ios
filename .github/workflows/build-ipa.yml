@@ -359,14 +359,8 @@ jobs:
 
               var body: some View {
                   HStack(spacing: 12) {
-                      ZStack {
-                          RoundedRectangle(cornerRadius: 8, style: .continuous)
-                              .fill(Color(white: 0.15))
-                          Image(systemName: "folder.fill")
-                              .font(.system(size: 22, weight: .semibold))
-                              .foregroundStyle(Color.accentColor)
-                      }
-                      .frame(width: 52, height: 52)
+                      FolderThumb(url: url, cornerRadius: 8, iconSize: 22)
+                          .frame(width: 52, height: 52)
                       Text(url.lastPathComponent)
                           .font(.subheadline)
                           .lineLimit(2)
@@ -380,14 +374,8 @@ jobs:
 
               var body: some View {
                   VStack(alignment: .leading, spacing: 8) {
-                      ZStack {
-                          RoundedRectangle(cornerRadius: 10, style: .continuous)
-                              .fill(Color(white: 0.15))
-                          Image(systemName: "folder.fill")
-                              .font(.system(size: 34, weight: .semibold))
-                              .foregroundStyle(Color.accentColor)
-                      }
-                      .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100)
+                      FolderThumb(url: url, cornerRadius: 10, iconSize: 34)
+                          .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100)
                       Text(url.lastPathComponent)
                           .font(.footnote)
                           .lineLimit(2)
@@ -396,6 +384,96 @@ jobs:
                   .frame(maxWidth: .infinity, alignment: .leading)
                   .contentShape(Rectangle())
               }
+          }
+
+          // MARK: - Folder thumbnail
+
+          private final class FolderThumbnailCache {
+              static let shared = FolderThumbnailCache()
+              private let cache = NSCache<NSURL, UIImage>()
+              func image(for url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
+              func set(_ image: UIImage, for url: URL) { cache.setObject(image, forKey: url as NSURL) }
+          }
+
+          private struct FolderThumb: View {
+              let url: URL
+              var cornerRadius: CGFloat = 8
+              var iconSize: CGFloat = 22
+              @State private var image: UIImage?
+
+              var body: some View {
+                  ZStack(alignment: .bottomTrailing) {
+                      RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                          .fill(Color(white: 0.15))
+                      if let image {
+                          Image(uiImage: image)
+                              .resizable()
+                              .scaledToFit()
+                              .padding(4)
+                              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                          Image(systemName: "folder.fill")
+                              .font(.system(size: 9, weight: .semibold))
+                              .foregroundStyle(.white)
+                              .padding(3)
+                              .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                              .padding(3)
+                      } else {
+                          Image(systemName: "folder.fill")
+                              .font(.system(size: iconSize, weight: .semibold))
+                              .foregroundStyle(Color.accentColor)
+                              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                      }
+                  }
+                  .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                  .onAppear { loadIfNeeded() }
+              }
+
+              private func loadIfNeeded() {
+                  guard image == nil else { return }
+                  Task.detached(priority: .utility) {
+                      guard let thumbnail = await folderThumbnail(for: url) else { return }
+                      await MainActor.run { self.image = thumbnail }
+                  }
+              }
+          }
+
+          private func folderThumbnail(for folder: URL) async -> UIImage? {
+              if let cached = FolderThumbnailCache.shared.image(for: folder) { return cached }
+              let candidates = mediaCandidates(in: folder, limit: 8)
+              for candidate in candidates {
+                  if let cached = ThumbnailCache.shared.image(for: candidate) {
+                      FolderThumbnailCache.shared.set(cached, for: folder)
+                      return cached
+                  }
+                  if let image = await generateThumbnail(for: candidate) {
+                      ThumbnailCache.shared.set(image, for: candidate)
+                      FolderThumbnailCache.shared.set(image, for: folder)
+                      return image
+                  }
+              }
+              return nil
+          }
+
+          private func mediaCandidates(in folder: URL, limit: Int) -> [URL] {
+              guard limit > 0 else { return [] }
+              let fm = FileManager.default
+              let keys: [URLResourceKey] = [.isDirectoryKey]
+              guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return [] }
+              var dirs: [URL] = []
+              var media: [URL] = []
+              for item in items {
+                  let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                  if isDir {
+                      dirs.append(item)
+                  } else if isPlayableMedia(item) {
+                      media.append(item)
+                  }
+              }
+              var result = sortedByName(media)
+              for dir in sortedByName(dirs) where result.count < limit {
+                  result.append(contentsOf: mediaCandidates(in: dir, limit: limit - result.count))
+              }
+              return Array(result.prefix(limit))
           }
 
           // MARK: - Transfer rows / tiles
@@ -662,6 +740,153 @@ jobs:
           print("spot check passed")
           PY
 
+      - name: Add FFmpeg thumbnail fallback
+        run: |
+          set -e
+          curl -fsSL -o "$RUNNER_TEMP/ffmpeg.tar.gz" https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n8.1.tar.gz
+          rm -rf "$RUNNER_TEMP/ffsrc"
+          mkdir -p "$RUNNER_TEMP/ffsrc"
+          tar -xzf "$RUNNER_TEMP/ffmpeg.tar.gz" -C "$RUNNER_TEMP/ffsrc" \
+            FFmpeg-n8.1/libavformat FFmpeg-n8.1/libavcodec FFmpeg-n8.1/libavutil FFmpeg-n8.1/libswscale
+          rm -rf ffmpeg-headers
+          for d in libavformat libavcodec libavutil libswscale; do
+            mkdir -p "ffmpeg-headers/$d"
+            cp "$RUNNER_TEMP/ffsrc/FFmpeg-n8.1/$d/"*.h "ffmpeg-headers/$d/"
+          done
+          cat > ffmpeg-headers/libavutil/avconfig.h <<'EOF'
+          #ifndef AVUTIL_AVCONFIG_H
+          #define AVUTIL_AVCONFIG_H
+          #define AV_HAVE_BIGENDIAN 0
+          #define AV_HAVE_FAST_UNALIGNED 1
+          #endif
+          EOF
+          cat > ffmpeg-headers/libavutil/ffversion.h <<'EOF'
+          #ifndef AVUTIL_FFVERSION_H
+          #define AVUTIL_FFVERSION_H
+          #define FFMPEG_VERSION "n8.1"
+          #endif
+          EOF
+          cat > ffmpeg-headers/ffmpeg-bridge.h <<'EOF'
+          #ifndef FFmpegBridge_h
+          #define FFmpegBridge_h
+          #include "libavformat/avformat.h"
+          #include "libavcodec/avcodec.h"
+          #include "libavutil/imgutils.h"
+          #include "libswscale/swscale.h"
+          #endif
+          EOF
+          test -f ffmpeg-headers/libavformat/avformat.h
+          test -f ffmpeg-headers/libavcodec/avcodec.h
+          test -f ffmpeg-headers/libswscale/swscale.h
+          cat > "$RUNNER_TEMP/ffmpeg_thumb.swift" <<'FFMPEG_SWIFT_EOF'
+          // MARK: - FFmpeg thumbnail fallback
+
+          private func ffmpegThumbnail(for url: URL, maxSize: CGFloat) -> UIImage? {
+              var inputCtx: UnsafeMutablePointer<AVFormatContext>? = nil
+              guard avformat_open_input(&inputCtx, url.path, nil, nil) == 0, let fmt = inputCtx else { return nil }
+              defer {
+                  var c: UnsafeMutablePointer<AVFormatContext>? = fmt
+                  avformat_close_input(&c)
+              }
+              guard avformat_find_stream_info(fmt, nil) >= 0 else { return nil }
+              let videoIndex = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
+              guard videoIndex >= 0,
+                    let stream = fmt.pointee.streams[Int(videoIndex)],
+                    let codecPar = stream.pointee.codecpar,
+                    let decoder = avcodec_find_decoder(codecPar.pointee.codec_id),
+                    let codecCtx = avcodec_alloc_context3(decoder) else { return nil }
+              defer {
+                  var c: UnsafeMutablePointer<AVCodecContext>? = codecCtx
+                  avcodec_free_context(&c)
+              }
+              guard avcodec_parameters_to_context(codecCtx, codecPar) >= 0 else { return nil }
+              guard avcodec_open2(codecCtx, decoder, nil) >= 0 else { return nil }
+
+              guard let frame = av_frame_alloc(), let pkt = av_packet_alloc() else { return nil }
+              defer {
+                  var f: UnsafeMutablePointer<AVFrame>? = frame
+                  av_frame_free(&f)
+                  var p: UnsafeMutablePointer<AVPacket>? = pkt
+                  av_packet_free(&p)
+              }
+
+              var decoded = false
+              var packets = 0
+              decodeLoop: while packets < 1500 {
+                  if av_read_frame(fmt, pkt) < 0 { break }
+                  packets += 1
+                  if pkt.pointee.stream_index != Int32(videoIndex) {
+                      av_packet_unref(pkt)
+                      continue
+                  }
+                  let sendRc = avcodec_send_packet(codecCtx, pkt)
+                  av_packet_unref(pkt)
+                  if sendRc < 0 && sendRc != -EAGAIN { break }
+                  while true {
+                      let recvRc = avcodec_receive_frame(codecCtx, frame)
+                      if recvRc == 0 {
+                          decoded = true
+                          break decodeLoop
+                      }
+                      if recvRc == -EAGAIN { break }
+                      if recvRc < 0 { break decodeLoop }
+                  }
+              }
+              if !decoded {
+                  avcodec_send_packet(codecCtx, nil)
+                  if avcodec_receive_frame(codecCtx, frame) == 0 { decoded = true }
+              }
+              guard decoded, frame.pointee.width > 0, frame.pointee.height > 0, frame.pointee.format >= 0 else { return nil }
+
+              let srcW = frame.pointee.width
+              let srcH = frame.pointee.height
+              let scale = min(1.0, maxSize / CGFloat(max(srcW, srcH)))
+              let dstW = max(1, Int32((CGFloat(srcW) * scale).rounded()))
+              let dstH = max(1, Int32((CGFloat(srcH) * scale).rounded()))
+              guard let sws = sws_getContext(
+                  srcW, srcH, AVPixelFormat(rawValue: frame.pointee.format),
+                  dstW, dstH, AV_PIX_FMT_RGBA,
+                  Int32(SWS_BILINEAR.rawValue), nil, nil, nil
+              ) else { return nil }
+              defer { sws_freeContext(sws) }
+
+              guard let outFrame = av_frame_alloc() else { return nil }
+              defer {
+                  var f: UnsafeMutablePointer<AVFrame>? = outFrame
+                  av_frame_free(&f)
+              }
+              outFrame.pointee.width = dstW
+              outFrame.pointee.height = dstH
+              outFrame.pointee.format = AV_PIX_FMT_RGBA.rawValue
+              guard av_frame_get_buffer(outFrame, 32) >= 0 else { return nil }
+              guard sws_scale_frame(sws, outFrame, frame) >= 0 else { return nil }
+              guard let base = outFrame.pointee.data.0 else { return nil }
+              let bytesPerRow = Int(outFrame.pointee.linesize.0)
+              let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+              guard let cgCtx = CGContext(
+                  data: base, width: Int(dstW), height: Int(dstH),
+                  bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo
+              ) else { return nil }
+              guard let cgImage = cgCtx.makeImage() else { return nil }
+              return UIImage(cgImage: cgImage)
+          }
+          FFMPEG_SWIFT_EOF
+          python3 - "$RUNNER_TEMP/ffmpeg_thumb.swift" <<'PY'
+          import pathlib, sys
+          code = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").rstrip() + "\n"
+          p = pathlib.Path("mpv-ios/views/BrowseView.swift")
+          s = p.read_text(encoding="utf-8")
+          old = "    // Audio: extract embedded artwork (ID3 / iTunes)\n    if isAudio {\n        if let art = extractArtworkImage(from: asset) {\n            return art\n        }\n    }\n\n    return nil\n}"
+          new = "    // Audio: extract embedded artwork (ID3 / iTunes)\n    if isAudio {\n        if let art = extractArtworkImage(from: asset) {\n            return art\n        }\n    }\n\n    // Fallback: decode a frame with FFmpeg (mkv / AV1 / containers AVFoundation cannot open)\n    if let ff = ffmpegThumbnail(for: url, maxSize: 800) {\n        return ff\n    }\n\n    return nil\n}"
+          assert s.count(old) == 1, "generateThumbnail tail not found"
+          s = s.replace(old, new)
+          assert "func ffmpegThumbnail(" not in s, "ffmpegThumbnail already present"
+          s = s.rstrip() + "\n\n" + code
+          p.write_text(s, encoding="utf-8")
+          print("FFmpeg fallback added:", len(s.splitlines()), "lines")
+          PY
+
       - name: Show Xcode version
         run: |
           xcodebuild -version
@@ -689,7 +914,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" 2>&1 | tee "$RUNNER_TEMP/out/build.log"
+            DEVELOPMENT_TEAM="" \
+            SWIFT_OBJC_BRIDGING_HEADER="$GITHUB_WORKSPACE/ffmpeg-headers/ffmpeg-bridge.h" \
+            HEADER_SEARCH_PATHS="$GITHUB_WORKSPACE/ffmpeg-headers" \
+            2>&1 | tee "$RUNNER_TEMP/out/build.log"
 
       - name: Report build errors
         if: failure()
