@@ -5,9 +5,9 @@ on:
 
 jobs:
   build:
-    # 2026-12-29 晚 macos-26-intel 连续 3 次排队超时被取消(15 分钟拿不到机器);
-    # 换 arm64 的 macos-26, 镜像默认 Xcode 26.6, 同样满足工程 26.0 部署目标
-    runs-on: macos-26
+    # 2026-12-29 晚 macos-26-intel / macos-26 均排队 15 分钟拿不到机器被取消;
+    # 改用 macos-15-intel, 镜像自带 Xcode 26.3(见下方 Select Xcode 26), 满足 26.0 部署目标
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1572,6 +1572,13 @@ jobs:
 
       - name: Show Xcode version
         run: |
+          # macos-15 镜像默认 Xcode 16.4, 这里切到已安装的 Xcode 26
+          for v in 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then
+              sudo xcode-select -s "/Applications/Xcode_$v.app"
+              break
+            fi
+          done
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos || true
 
