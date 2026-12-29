@@ -5,7 +5,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # macos-latest 现在是 arm64(M1) 镜像, 排不上队会被 15 分钟超时取消;
+    # 改用 Intel 镜像(4 核 14GB), 排队更稳, 也满足工程 26.0 部署目标的 Xcode 26 要求
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
