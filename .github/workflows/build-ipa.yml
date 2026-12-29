@@ -44,6 +44,15 @@ jobs:
           PY
           grep -n "MPVKit" mpv-ios.xcodeproj/project.pbxproj | head -20
 
+      - name: Point MPVKit import at Libmpv module
+        run: |
+          # 上游 MPVKit 产品里只有 Libmpv.framework 提供 mpv_* 头文件, 没有名为 MPVKit 的模块;
+          # 源码只用到 mpv C API, 直接 import Libmpv
+          FILES=$(grep -rl --include='*.swift' '^import MPVKit' . || true)
+          echo "files: $FILES"
+          for f in $FILES; do perl -pi -e 's/^import MPVKit\s*$/import Libmpv/' "$f"; done
+          grep -rn --include='*.swift' '^import Libmpv' .
+
       - name: Show Xcode version
         run: |
           xcodebuild -version
