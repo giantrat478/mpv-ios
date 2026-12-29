@@ -1,0 +1,90 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Switch MPVKit from local path to GitHub remote
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "mpv-ios.xcodeproj/project.pbxproj"
+          s = open(p, encoding="utf-8").read()
+          assert "/Users/alexkim/Code/MPVKit-ios" in s, "local package ref not found"
+
+          # drop the local-path field, XCRemoteSwiftPackageReference must not carry it
+          s = re.sub(r'\n[ \t]*relativePath = "/Users/alexkim/Code/MPVKit-ios";', "", s)
+          s = s.replace('XCLocalSwiftPackageReference "/Users/alexkim/Code/MPVKit-ios"',
+                        'XCRemoteSwiftPackageReference "MPVKit"')
+          s = s.replace("/* Begin XCLocalSwiftPackageReference section */",
+                        "/* Begin XCRemoteSwiftPackageReference section */")
+          s = s.replace("/* End XCLocalSwiftPackageReference section */",
+                        "/* End XCRemoteSwiftPackageReference section */")
+
+          old = 'isa = XCLocalSwiftPackageReference;'
+          new = ('isa = XCRemoteSwiftPackageReference;\n'
+                 '\t\t\trepositoryURL = "https://github.com/mpvkit/MPVKit";\n'
+                 '\t\t\trequirement = {\n'
+                 '\t\t\t\tkind = upToNextMajorVersion;\n'
+                 '\t\t\t\tminimumVersion = 1.1.1;\n'
+                 '\t\t\t};')
+          assert old in s
+          s = s.replace(old, new)
+
+          assert "XCLocalSwiftPackageReference" not in s
+          open(p, "w", encoding="utf-8").write(s)
+          print("patched")
+          PY
+          grep -n "MPVKit" mpv-ios.xcodeproj/project.pbxproj | head -20
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Resolve packages
+        run: |
+          xcodebuild -project mpv-ios.xcodeproj -scheme mpv-ios \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -resolvePackageDependencies
+
+      - name: Archive (unsigned)
+        run: |
+          # 目标系统低于 iOS 26 时，去掉下一行注释（MPVKit 最低支持 iOS 15）
+          # sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = 26.0;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' mpv-ios.xcodeproj/project.pbxproj
+          xcodebuild -project mpv-ios.xcodeproj -scheme mpv-ios \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package IPA
+        run: |
+          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP"
+          test -d "$APP"
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa"
+          unzip -l "$GITHUB_WORKSPACE/mpv-ios-unsigned.ipa" | head -15
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-ios-unsigned-ipa
+          path: mpv-ios-unsigned.ipa
+          retention-days: 7
