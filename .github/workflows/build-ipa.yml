@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Switch MPVKit from local path to GitHub remote
+      - name: Switch MPVKit to author's AVFoundation fork
         run: |
           python3 - <<'PY'
           import re
@@ -31,10 +31,10 @@ jobs:
 
           old = 'isa = XCLocalSwiftPackageReference;'
           new = ('isa = XCRemoteSwiftPackageReference;\n'
-                 '\t\t\trepositoryURL = "https://github.com/mpvkit/MPVKit";\n'
+                 '\t\t\trepositoryURL = "https://github.com/mpv-ios/MPVKit";\n'
                  '\t\t\trequirement = {\n'
-                 '\t\t\t\tkind = upToNextMajorVersion;\n'
-                 '\t\t\t\tminimumVersion = 1.1.1;\n'
+                 '\t\t\t\tkind = exactVersion;\n'
+                 '\t\t\t\tversion = 0.41.0-av;\n'
                  '\t\t\t};')
           assert old in s
           s = s.replace(old, new)
@@ -44,23 +44,6 @@ jobs:
           print("patched")
           PY
           grep -n "MPVKit" mpv-ios.xcodeproj/project.pbxproj | sed -n '1,20p'
-
-      - name: Point MPVKit import at Libmpv module
-        run: |
-          # 上游 MPVKit 产品里只有 Libmpv.framework 提供 mpv_* 头文件, 没有名为 MPVKit 的模块;
-          # 源码只用到 mpv C API, 直接 import Libmpv
-          python3 - <<'PY'
-          import pathlib, re
-          for p in pathlib.Path('.').rglob('*.swift'):
-              s = p.read_text(encoding='utf-8')
-              if not re.search(r'(?m)^import MPVKit[ \t]*$', s):
-                  continue
-              # 只替换整行, 不用 \s* (会吃掉换行, 拼成 import Libmpvimport ...)
-              s = re.sub(r'(?m)^import MPVKit[ \t]*$', 'import Libmpv', s)
-              p.write_text(s, encoding='utf-8')
-              print('patched', p)
-          PY
-          find . -name MPVLayerRenderer.swift -not -path './.git/*' -exec head -8 {} \;
 
       - name: Localize UI strings to Chinese
         run: |
