@@ -64,25 +64,6 @@ struct GlassCircleButton: View {
     }
 }
 
-/// A plain circular button showing a spinning activity indicator (no glass background).
-/// Tapping it triggers the given action (e.g. play/pause while buffering).
-private struct BufferingCircleButton: View {
-    var size: CGFloat = 90
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ProgressView()
-                .progressViewStyle(.circular)
-                .tint(.white)
-                .scaleEffect(1.4)
-                .frame(width: size, height: size)
-        }
-        .frame(width: size, height: size)
-        .contentShape(Circle())
-    }
-}
-
 private struct ControlsOverlay: View {
     @ObservedObject var model: PlayerControlsModel
 
@@ -100,21 +81,16 @@ private struct ControlsOverlay: View {
                 Spacer()
             }
 
-            // Centre row — skip back / play-pause (or buffering spinner) / skip forward
-            // Hidden only during the very first load; mid-playback buffering shows the spinner.
+            // Centre row — skip back / play-pause / skip forward
+            // Hidden only during the very first load.
             if !model.isInitialLoading && !model.isScrubbing {
-                HStack(spacing: 56) {
+                HStack(spacing: 44) {
                     GlassCircleButton(symbol: "gobackward.\(model.skipBack)", size: 60, pointSize: 24) { model.onSkipBack?() }
-                    if model.isLoading {
-                        // Buffering: show a tappable spinner — tap still toggles play/pause
-                        BufferingCircleButton(size: 90) { model.onPlayPause?() }
-                    } else {
-                        GlassCircleButton(
-                            symbol: model.isPaused ? "play.fill" : "pause.fill",
-                            size: 90,
-                            pointSize: 38
-                        ) { model.onPlayPause?() }
-                    }
+                    GlassCircleButton(
+                        symbol: model.isPaused ? "play.fill" : "pause.fill",
+                        size: 64,
+                        pointSize: 27
+                    ) { model.onPlayPause?() }
                     GlassCircleButton(symbol: "goforward.\(model.skipForward)", size: 60, pointSize: 24) { model.onSkipForward?() }
                 }
             }
@@ -232,15 +208,6 @@ final class PlayerViewController: UIViewController {
         v.translatesAutoresizingMaskIntoConstraints = false
         v.alpha = 0
         v.isUserInteractionEnabled = false
-        return v
-    }()
-
-    private let loadingIndicator: UIActivityIndicatorView = {
-        let v = UIActivityIndicatorView(style: .large)
-        v.translatesAutoresizingMaskIntoConstraints = false
-        v.hidesWhenStopped = true
-        v.color = .white
-        v.alpha = 0
         return v
     }()
 
@@ -691,7 +658,6 @@ final class PlayerViewController: UIViewController {
         videoContainer.layer.addSublayer(displayLayer)
 
         videoContainer.addSubview(controlsOverlayView)
-        videoContainer.addSubview(loadingIndicator)
         videoContainer.addSubview(speedIndicatorContainer)
         speedIndicatorContainer.contentView.addSubview(speedIndicatorLabel)
         videoContainer.addSubview(progressContainer)
@@ -763,9 +729,6 @@ final class PlayerViewController: UIViewController {
             controlsOverlayView.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
             controlsOverlayView.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor),
 
-            loadingIndicator.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
-            loadingIndicator.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor),
-
             speedIndicatorContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
             speedIndicatorContainer.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
             speedIndicatorContainer.heightAnchor.constraint(equalToConstant: 44),
@@ -774,9 +737,10 @@ final class PlayerViewController: UIViewController {
             speedIndicatorLabel.trailingAnchor.constraint(equalTo: speedIndicatorContainer.contentView.trailingAnchor, constant: -14),
             speedIndicatorLabel.centerYAnchor.constraint(equalTo: speedIndicatorContainer.contentView.centerYAnchor),
 
+            // Progress pill — moved to the top, below the close / PiP buttons
             progressContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             progressContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            progressContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            progressContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 68),
             progressContainer.heightAnchor.constraint(equalToConstant: 44),
 
             progressGlassView.topAnchor.constraint(equalTo: progressContainer.topAnchor),
@@ -787,10 +751,10 @@ final class PlayerViewController: UIViewController {
             positionLabel.leadingAnchor.constraint(equalTo: progressContainer.leadingAnchor, constant: 14),
             positionLabel.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
 
-            // File title — above progress bar, left-aligned
-            fileTitleLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            // File title — just below the progress bar, left-aligned
+            fileTitleLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             fileTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            fileTitleLabel.bottomAnchor.constraint(equalTo: progressContainer.topAnchor, constant: -6),
+            fileTitleLabel.topAnchor.constraint(equalTo: progressContainer.bottomAnchor, constant: 6),
 
             durationLabel.trailingAnchor.constraint(equalTo: progressContainer.trailingAnchor, constant: -14),
             durationLabel.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
@@ -800,9 +764,9 @@ final class PlayerViewController: UIViewController {
             scrubber.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
             scrubber.heightAnchor.constraint(equalToConstant: 20),
 
-            // Media options pill — trailing-aligned, sits just above the progress bar
+            // Media options pill — trailing-aligned, bottom-right corner
             mediaOptionsContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            mediaOptionsContainer.bottomAnchor.constraint(equalTo: progressContainer.topAnchor, constant: -8),
+            mediaOptionsContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
             mediaOptionsContainer.heightAnchor.constraint(equalToConstant: 44),
             mediaOptionsContainer.widthAnchor.constraint(equalToConstant: 184),
 
@@ -1609,17 +1573,6 @@ extension PlayerViewController: MPVLayerRendererDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.controls.isLoading = isLoading
-            // The UIKit spinner only covers the very first load; mid-playback
-            // buffering is represented by BufferingCircleButton in the SwiftUI overlay.
-            if self.controls.isInitialLoading {
-                if isLoading {
-                    self.loadingIndicator.alpha = 1
-                    self.loadingIndicator.startAnimating()
-                } else {
-                    self.loadingIndicator.stopAnimating()
-                    self.loadingIndicator.alpha = 0
-                }
-            }
             if !isLoading {
                 self.updatePlayPauseButton(isPaused: self.renderer.isPausedState)
             }
@@ -1629,10 +1582,6 @@ extension PlayerViewController: MPVLayerRendererDelegate {
     func renderer(_ renderer: MPVLayerRenderer, didBecomeReadyToSeek: Bool) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            // Stop the UIKit spinner immediately — from here on the SwiftUI
-            // overlay handles any buffering indicator.
-            self.loadingIndicator.stopAnimating()
-            self.loadingIndicator.alpha = 0
             self.controls.isInitialLoading = false
         }
         let ud = UserDefaults.standard
