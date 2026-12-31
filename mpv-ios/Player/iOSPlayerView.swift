@@ -1288,6 +1288,9 @@ final class PlayerViewController: UIViewController {
             seekIndicatorHideWorkItem = nil
             seekStartActualPosition = cachedPosition
             seekBasePosition = cachedPosition.rounded()
+            // 拖动期间暂停播放，避免画面继续前进 + 频繁 seek 造成鬼畜
+            wasPlayingBeforeScrub = !renderer.isPausedState
+            if wasPlayingBeforeScrub { renderer.pausePlayback() }
             let tx = g.translation(in: videoContainer).x
             updateSeekTarget(translationX: tx, fireHaptic: false)
             // 起拖给一次轻震确认进入微调，之后每跨过 1 秒刻度震一次
@@ -1307,12 +1310,14 @@ final class PlayerViewController: UIViewController {
             renderer.seek(to: seekTargetPosition)  // 松手精确跳转
             cachedPosition = seekTargetPosition
             finishSeekPan(hideDelay: 0.25)
+            if wasPlayingBeforeScrub { renderer.play() }
         case .cancelled, .failed:
             renderer.seek(to: seekStartActualPosition)
             cachedPosition = seekStartActualPosition
             scrubber.value = Float(seekStartActualPosition)
             positionLabel.text = formatTime(seekStartActualPosition)
             finishSeekPan(hideDelay: 0)
+            if wasPlayingBeforeScrub { renderer.play() }
         default:
             break
         }
