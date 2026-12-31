@@ -28,7 +28,8 @@ enum PlayerOrientation {
         if let override = runtimeOverride {
             return override == .portrait ? .portrait : .landscapeRight
         }
-        return isLandscapeLocked ? .landscapeRight : .unknown
+        // Apple 要求该方法返回具体方向，不能返回 .unknown；不锁定时仅作初始提示，后续由用户设备方向决定
+        return isLandscapeLocked ? .landscapeRight : .portrait
     }
 
     // ── What orientations the player supports while it's on screen ──────────

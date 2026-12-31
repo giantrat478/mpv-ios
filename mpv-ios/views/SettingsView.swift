@@ -67,8 +67,10 @@ struct SettingsView: View {
 struct GesturesSettingsView: View {
     @AppStorage("enableHoldSpeed") private var enableHoldSpeed: Bool = true
     @AppStorage("holdSpeedPlayer") private var holdSpeed: Double = 2.0
+    @AppStorage("enableVerticalSwipe") private var enableVerticalSwipe: Bool = true
     @AppStorage("enableSwipeBrightness") private var enableSwipeBrightness: Bool = true
     @AppStorage("enableSwipeVolume") private var enableSwipeVolume: Bool = true
+    @AppStorage("enableSwipeSeek") private var enableSwipeSeek: Bool = true
     @AppStorage("enablePinchZoom") private var enablePinchZoom: Bool = true
 
     var body: some View {
@@ -101,12 +103,23 @@ struct GesturesSettingsView: View {
             }
 
             Section {
+                Toggle("上下滑动调节亮度/音量", isOn: $enableVerticalSwipe)
                 Toggle("左侧滑动调亮度", isOn: $enableSwipeBrightness)
+                    .disabled(!enableVerticalSwipe)
                 Toggle("右侧滑动调音量", isOn: $enableSwipeVolume)
+                    .disabled(!enableVerticalSwipe)
             } header: {
                 Text("上下滑动")
             } footer: {
-                Text("在屏幕左半部分上下滑动调节亮度，右半部分调节系统音量。")
+                Text("开启后，在屏幕左半部分上下滑动调节亮度，右半部分调节系统音量；关闭总开关则同时禁用两者。")
+            }
+
+            Section {
+                Toggle("左右滑动调节进度", isOn: $enableSwipeSeek)
+            } header: {
+                Text("左右滑动（横屏）")
+            } footer: {
+                Text("横屏时在画面上左右滑动调整进度：每 3pt 一个刻度对应整数 1 秒，跨刻度震动反馈并实时预览画面，松手精确跳转。")
             }
         }
         .navigationTitle("手势")

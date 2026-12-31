@@ -122,8 +122,11 @@ final class MPVLayerRenderer {
     private func performDecoderReset() {
         guard let handle = mpv else { return }
         print("🔧 Resetting decoder: status=\(displayLayer.status.rawValue), requiresFlush=\(displayLayer.requiresFlushToResumeDecoding)")
+        let hwEnabled = (UserDefaults.standard.object(forKey: "hardwareDecoding") as? Bool) ?? true
         commandSync(handle, ["set", "hwdec", "no"])
-        commandSync(handle, ["set", "hwdec", "auto"])
+        if hwEnabled {
+            commandSync(handle, ["set", "hwdec", "videotoolbox"])
+        }
     }
     
     deinit {
@@ -261,12 +264,11 @@ final class MPVLayerRenderer {
             if let audioId = self.initialAudioId, audioId > 0 {
                 self.setAudioTrack(audioId)
             }
-            // Set initial subtitle track if no external subs
+            // Set initial subtitle track if specified; otherwise leave track selection
+            // to delegate (didBecomeTracksReady) so subtitles aren't forced off by default.
             if self.pendingExternalSubtitles.isEmpty {
                 if let subId = self.initialSubtitleId {
                     self.setSubtitleTrack(subId)
-                } else {
-                    self.disableSubtitles()
                 }
             } else {
                 self.disableSubtitles()
@@ -602,7 +604,8 @@ final class MPVLayerRenderer {
         guard let handle = mpv else { return }
         let clamped = max(0, seconds)
         cachedPosition = clamped
-        commandSync(handle, ["seek", String(clamped), "absolute"])
+        // 异步命令，避免网络流/大文件精确 seek 阻塞主线程
+        command(handle, ["seek", String(clamped), "absolute"])
     }
 
     /// Fast keyframe seek — use during live scrubbing; finish with seek(to:) for precision.
@@ -610,14 +613,14 @@ final class MPVLayerRenderer {
         guard let handle = mpv else { return }
         let clamped = max(0, seconds)
         cachedPosition = clamped
-        commandSync(handle, ["seek", String(clamped), "absolute", "keyframes"])
+        command(handle, ["seek", String(clamped), "absolute", "keyframes"])
     }
 
     func seek(by seconds: Double) {
         guard let handle = mpv else { return }
         let newPosition = max(0, cachedPosition + seconds)
         cachedPosition = newPosition
-        commandSync(handle, ["seek", String(seconds), "relative"])
+        command(handle, ["seek", String(seconds), "relative"])
     }
     
     /// Sync timebase - no-op for vo_avfoundation (mpv handles timing)

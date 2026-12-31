@@ -120,6 +120,7 @@ private struct ControlsOverlay: View {
             }
         }
         .opacity(model.isVisible ? 1 : 0)
+        .allowsHitTesting(model.isVisible)
         .animation(.easeInOut(duration: 0.25), value: model.isVisible)
     }
 }
@@ -405,6 +406,7 @@ final class PlayerViewController: UIViewController {
     private var pipController: PiPController?
     private let initialURL: URL
     private var isSeeking = false
+    private var didApplyInitialSubtitle = false
     private var endSeekDelayWorkItem: DispatchWorkItem?
     private var wasPlayingBeforeScrub = false
     private var cachedPosition: Double = 0
@@ -452,6 +454,76 @@ final class PlayerViewController: UIViewController {
         iv.tintColor = .white
         iv.contentMode = .scaleAspectFit
         return iv
+    }()
+
+    // MARK: Landscape seek indicator
+    private static let seekPointsPerSecond: CGFloat = 3.0
+    private var seekPanGesture: UIPanGestureRecognizer?
+    private var controlPanGesture: UIPanGestureRecognizer?
+    private let seekTickFeedback = UISelectionFeedbackGenerator()
+    private var seekBasePosition: Double = 0
+    private var seekStartActualPosition: Double = 0
+    private var seekTargetPosition: Double = 0
+    private var seekLastDeltaSeconds: Int = 0
+    private var seekIndicatorHideWorkItem: DispatchWorkItem?
+
+    private let seekIndicatorContainer: UIVisualEffectView = {
+        let v: UIVisualEffectView
+        if #available(iOS 26.0, *) {
+            v = UIVisualEffectView(effect: UIGlassEffect())
+        } else {
+            v = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        }
+        v.translatesAutoresizingMaskIntoConstraints = false
+        v.layer.cornerRadius = 22
+        v.clipsToBounds = true
+        let hairline = 1.0 / UIScreen.main.scale
+        v.layer.borderWidth = hairline
+        v.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        v.alpha = 0
+        // 触摸穿透，避免拖动到提示条上时手势中断
+        v.isUserInteractionEnabled = false
+        return v
+    }()
+    private let seekIconView: UIImageView = {
+        let iv = UIImageView(image: UIImage(systemName: "goforward"))
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.tintColor = .white
+        iv.contentMode = .scaleAspectFit
+        return iv
+    }()
+    private let seekTimeLabel: UILabel = {
+        let l = UILabel()
+        l.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
+        l.textColor = .white
+        l.text = "0:00"
+        l.setContentHuggingPriority(.required, for: .horizontal)
+        return l
+    }()
+    private let seekDeltaLabel: UILabel = {
+        let l = UILabel()
+        l.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        l.textColor = UIColor.white.withAlphaComponent(0.8)
+        l.text = "+0秒"
+        return l
+    }()
+    private let seekTrackView: UIView = {
+        let v = UIView()
+        v.backgroundColor = UIColor.white.withAlphaComponent(0.25)
+        v.layer.cornerRadius = 1.5
+        v.clipsToBounds = false
+        return v
+    }()
+    private let seekTrackFillView: UIView = {
+        let v = UIView()
+        v.backgroundColor = .white
+        v.layer.cornerRadius = 1.5
+        return v
+    }()
+    private let seekTrackOriginMarker: UIView = {
+        let v = UIView()
+        v.backgroundColor = .systemYellow
+        return v
     }()
     private let hiddenVolumeView: MPVolumeView = {
         let v = MPVolumeView(frame: .zero)
@@ -539,9 +611,15 @@ final class PlayerViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        UIApplication.shared.isIdleTimerDisabled = false
-        PlayerOrientation.setRuntimeOverride(nil)
-        // Save position for resume-where-left-off
+        saveResumePosition()
+        // 仅在真正退出播放器时清理屏幕常亮与方向覆盖；
+        // 打开齿轮设置面板、进入 PiP 或切后台也会触发本方法，不能在此清除。
+        if isBeingDismissed || isMovingFromParent || navigationController?.isBeingDismissed == true {
+            cleanupPlaybackSession()
+        }
+    }
+
+    private func saveResumePosition() {
         let shouldResume = (UserDefaults.standard.object(forKey: "resumePlayback") as? Bool) ?? true
         if shouldResume && cachedDuration > 0 {
             let resumeKey = "resume_\(initialURL.absoluteString)"
@@ -552,6 +630,11 @@ final class PlayerViewController: UIViewController {
                 UserDefaults.standard.removeObject(forKey: resumeKey)
             }
         }
+    }
+
+    private func cleanupPlaybackSession() {
+        UIApplication.shared.isIdleTimerDisabled = false
+        PlayerOrientation.setRuntimeOverride(nil)
     }
 
     override func viewDidLayoutSubviews() {
@@ -568,6 +651,8 @@ final class PlayerViewController: UIViewController {
     }
 
     deinit {
+        PlayerOrientation.setRuntimeOverride(nil)
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
         pipController?.delegate = nil
         if pipController?.isPictureInPictureActive == true { pipController?.stopPictureInPicture() }
         pipController?.invalidate()
@@ -576,6 +661,7 @@ final class PlayerViewController: UIViewController {
         volumeObservation?.invalidate()
         controlsAutoHideWorkItem?.cancel()
         volumeHUDHideWorkItem?.cancel()
+        seekIndicatorHideWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
         MPVNowPlayingManager.shared.cleanupRemoteCommands()
         MPVNowPlayingManager.shared.clear()
@@ -611,6 +697,7 @@ final class PlayerViewController: UIViewController {
         videoContainer.addSubview(progressContainer)
         videoContainer.addSubview(mediaOptionsContainer)
         videoContainer.addSubview(brightnessIndicator)
+        videoContainer.addSubview(seekIndicatorContainer)
         videoContainer.addSubview(fileTitleLabel)
         videoContainer.addSubview(volumePill)
         let brightStack = UIStackView(arrangedSubviews: [brightnessIconView, brightnessIndicatorLabel])
@@ -619,6 +706,16 @@ final class PlayerViewController: UIViewController {
         brightStack.alignment = .center
         brightStack.spacing = 4
         brightnessIndicator.contentView.addSubview(brightStack)
+
+        seekTrackView.addSubview(seekTrackFillView)
+        seekTrackView.addSubview(seekTrackOriginMarker)
+        seekIndicatorContainer.contentView.addSubview(seekTrackView)
+        let seekStack = UIStackView(arrangedSubviews: [seekIconView, seekTimeLabel, seekDeltaLabel])
+        seekStack.translatesAutoresizingMaskIntoConstraints = false
+        seekStack.axis = .horizontal
+        seekStack.alignment = .center
+        seekStack.spacing = 6
+        seekIndicatorContainer.contentView.addSubview(seekStack)
 
         // Button stack inside the media options pill
         let buttonStack = UIStackView(arrangedSubviews: [subtitleButton, audioButton, orientationButton, gearButton])
@@ -731,6 +828,21 @@ final class PlayerViewController: UIViewController {
             brightnessIconView.heightAnchor.constraint(equalToConstant: 16),
             brightnessIndicatorLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
+            // Seek indicator — centered slightly above middle
+            seekIndicatorContainer.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
+            seekIndicatorContainer.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor, constant: -40),
+            seekIndicatorContainer.widthAnchor.constraint(equalToConstant: 236),
+            seekIndicatorContainer.heightAnchor.constraint(equalToConstant: 58),
+            seekStack.leadingAnchor.constraint(equalTo: seekIndicatorContainer.contentView.leadingAnchor, constant: 16),
+            seekStack.trailingAnchor.constraint(lessThanOrEqualTo: seekIndicatorContainer.contentView.trailingAnchor, constant: -16),
+            seekStack.topAnchor.constraint(equalTo: seekIndicatorContainer.contentView.topAnchor, constant: 10),
+            seekIconView.widthAnchor.constraint(equalToConstant: 18),
+            seekIconView.heightAnchor.constraint(equalToConstant: 18),
+            seekTrackView.leadingAnchor.constraint(equalTo: seekIndicatorContainer.contentView.leadingAnchor, constant: 16),
+            seekTrackView.trailingAnchor.constraint(equalTo: seekIndicatorContainer.contentView.trailingAnchor, constant: -16),
+            seekTrackView.bottomAnchor.constraint(equalTo: seekIndicatorContainer.contentView.bottomAnchor, constant: -10),
+            seekTrackView.heightAnchor.constraint(equalToConstant: 3),
+
             // Volume pill — top-right, align trailing with media options pill (-12) to form a clean vertical stack
             volumePill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             volumePill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
@@ -776,6 +888,7 @@ final class PlayerViewController: UIViewController {
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(containerTapped))
         tap.delegate = self
+        tap.require(toFail: scrubTap)
         videoContainer.addGestureRecognizer(tap)
 
         // Set file title from current URL and initial visibility
@@ -834,6 +947,14 @@ final class PlayerViewController: UIViewController {
         controlPan.maximumNumberOfTouches = 1
         controlPan.delegate = self
         videoContainer.addGestureRecognizer(controlPan)
+        controlPanGesture = controlPan
+
+        // 横屏左右滑动精细调进度（1 秒一个刻度，在 gestureRecognizerShouldBegin 里按方向分流）
+        let seekPan = UIPanGestureRecognizer(target: self, action: #selector(handleSeekPan(_:)))
+        seekPan.maximumNumberOfTouches = 1
+        seekPan.delegate = self
+        videoContainer.addGestureRecognizer(seekPan)
+        seekPanGesture = seekPan
     }
 
     // MARK: Media Options Menus
@@ -867,7 +988,7 @@ final class PlayerViewController: UIViewController {
         vc.modalPresentationStyle = .custom
         vc.transitioningDelegate = vc
         vc.loadViewIfNeeded()
-        vc.applyStoredSpeed()
+        vc.applyInitialSpeed(renderer.getSpeed())
         vc.applyStoredSubtitleScale()
         vc.applyStoredSubtitlePosition()
         vc.applyStoredSubtitleDelay()
@@ -967,6 +1088,7 @@ final class PlayerViewController: UIViewController {
     }
 
     @objc private func closeTapped() {
+        cleanupPlaybackSession()
         pipController?.delegate = nil
         if pipController?.isPictureInPictureActive == true { pipController?.stopPictureInPicture() }
         renderer.stop()
@@ -1088,7 +1210,11 @@ final class PlayerViewController: UIViewController {
             let stored = Double(UserDefaults.standard.float(forKey: "holdSpeedPlayer"))
             let target = stored > 0 ? stored : 2.0
             renderer.setSpeed(target)
-            showSpeedIndicator(text: String(format: "%.1fx", target), autoHideAfter: 1.0)
+            // 长按期间持续显示指示器，松手后再隐藏
+            speedIndicatorHideWorkItem?.cancel()
+            speedIndicatorHideWorkItem = nil
+            speedIndicatorLabel.text = String(format: "%.1fx", target)
+            UIView.animate(withDuration: 0.2) { self.speedIndicatorContainer.alpha = 1 }
         case .ended, .cancelled:
             renderer.setSpeed(originalSpeed)
             speedIndicatorHideWorkItem?.cancel()
@@ -1100,18 +1226,20 @@ final class PlayerViewController: UIViewController {
 
     @objc private func handleControlPan(_ g: UIPanGestureRecognizer) {
         let loc = g.location(in: videoContainer)
-        let leftThird = loc.x <= videoContainer.bounds.width * 0.33
-        let rightThird = loc.x >= videoContainer.bounds.width * 0.67
+        // 左右半屏与设置页「左半部分 / 右半部分」文案保持一致
+        let leftHalf = loc.x <= videoContainer.bounds.width * 0.5
+        let rightHalf = loc.x > videoContainer.bounds.width * 0.5
         switch g.state {
         case .began:
             panStartY = loc.y
-            let brightEnabled = (UserDefaults.standard.object(forKey: "enableSwipeBrightness") as? Bool) ?? true
-            let volEnabled = (UserDefaults.standard.object(forKey: "enableSwipeVolume") as? Bool) ?? true
-            if brightEnabled && leftThird {
+            let masterEnabled = (UserDefaults.standard.object(forKey: "enableVerticalSwipe") as? Bool) ?? true
+            let brightEnabled = masterEnabled && ((UserDefaults.standard.object(forKey: "enableSwipeBrightness") as? Bool) ?? true)
+            let volEnabled = masterEnabled && ((UserDefaults.standard.object(forKey: "enableSwipeVolume") as? Bool) ?? true)
+            if brightEnabled && leftHalf {
                 controlPanMode = .brightness
                 startBrightness = UIScreen.main.brightness
                 showBrightnessIndicator(percent: Int(round(startBrightness * 100)))
-            } else if volEnabled && rightThird {
+            } else if volEnabled && rightHalf {
                 controlPanMode = .volume
                 if let slider = hiddenVolumeView.subviews.compactMap({ $0 as? UISlider }).first {
                     startVolume = slider.value
@@ -1149,6 +1277,99 @@ final class PlayerViewController: UIViewController {
         }
     }
 
+    // MARK: Landscape fine seek gesture
+
+    @objc private func handleSeekPan(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            endSeekDelayWorkItem?.cancel()
+            isSeeking = true
+            seekIndicatorHideWorkItem?.cancel()
+            seekIndicatorHideWorkItem = nil
+            seekStartActualPosition = cachedPosition
+            seekBasePosition = cachedPosition.rounded()
+            let tx = g.translation(in: videoContainer).x
+            updateSeekTarget(translationX: tx, fireHaptic: false)
+            // 起拖给一次轻震确认进入微调，之后每跨过 1 秒刻度震一次
+            seekTickFeedback.selectionChanged()
+            seekTickFeedback.prepare()
+            UIView.animate(withDuration: 0.15) { self.seekIndicatorContainer.alpha = 1 }
+        case .changed:
+            updateSeekTarget(translationX: g.translation(in: videoContainer).x, fireHaptic: true)
+            // 节流实时预览画面，避免高频 seek 打满解码器
+            let now = Date().timeIntervalSinceReferenceDate
+            if now - lastLiveScrubTime >= liveScrubInterval {
+                lastLiveScrubTime = now
+                renderer.seekFast(to: seekTargetPosition)
+            }
+        case .ended:
+            updateSeekTarget(translationX: g.translation(in: videoContainer).x, fireHaptic: false)
+            renderer.seek(to: seekTargetPosition)  // 松手精确跳转
+            cachedPosition = seekTargetPosition
+            finishSeekPan(hideDelay: 0.25)
+        case .cancelled, .failed:
+            renderer.seek(to: seekStartActualPosition)
+            cachedPosition = seekStartActualPosition
+            scrubber.value = Float(seekStartActualPosition)
+            positionLabel.text = formatTime(seekStartActualPosition)
+            finishSeekPan(hideDelay: 0)
+        default:
+            break
+        }
+    }
+
+    private func updateSeekTarget(translationX tx: CGFloat, fireHaptic: Bool) {
+        let rawDelta = Int((tx / Self.seekPointsPerSecond).rounded())
+        var target = seekBasePosition + Double(rawDelta)
+        if cachedDuration > 0, cachedDuration.isFinite {
+            target = min(max(0, target), max(0, cachedDuration - 1))
+        } else {
+            target = max(0, target)
+        }
+        // 到达片头/片尾边界后按实际位移计算刻度，避免顶着边界空震
+        let deltaSeconds = Int((target - seekBasePosition).rounded())
+        if fireHaptic, deltaSeconds != seekLastDeltaSeconds {
+            seekTickFeedback.selectionChanged()
+            seekTickFeedback.prepare()
+        }
+        seekLastDeltaSeconds = deltaSeconds
+        seekTargetPosition = target
+
+        seekTimeLabel.text = formatTime(target)
+        seekDeltaLabel.text = deltaSeconds > 0 ? "+\(deltaSeconds)秒" : "\(deltaSeconds)秒"
+        seekIconView.image = UIImage(systemName: deltaSeconds < 0 ? "gobackward" : "goforward")
+
+        let dur = max(cachedDuration, 1)
+        let ratio = cachedDuration > 0 ? max(0, min(1, target / dur)) : 0
+        let startRatio = cachedDuration > 0 ? max(0, min(1, seekStartActualPosition / dur)) : 0
+        seekIndicatorContainer.layoutIfNeeded()
+        let w = seekTrackView.bounds.width
+        let h = seekTrackView.bounds.height
+        if w > 0 {
+            seekTrackFillView.frame = CGRect(x: 0, y: 0, width: w * ratio, height: h)
+            let mx = max(0, min(w - 2, w * startRatio - 1))
+            seekTrackOriginMarker.frame = CGRect(x: mx, y: -3, width: 2, height: h + 6)
+        }
+
+        // 同步底部进度条位置预览
+        scrubber.value = Float(target)
+        positionLabel.text = formatTime(target)
+    }
+
+    private func finishSeekPan(hideDelay: TimeInterval) {
+        endSeekDelayWorkItem?.cancel()
+        let seekDone = DispatchWorkItem { [weak self] in self?.isSeeking = false }
+        endSeekDelayWorkItem = seekDone
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: seekDone)
+
+        seekIndicatorHideWorkItem?.cancel()
+        let hideWork = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: 0.2) { self?.seekIndicatorContainer.alpha = 0 }
+        }
+        seekIndicatorHideWorkItem = hideWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(hideDelay, 0), execute: hideWork)
+    }
+
     private func showBrightnessIndicator(percent: Int, autoHideAfter seconds: TimeInterval? = nil) {
         brightnessIndicatorLabel.text = "\(percent)%"
         UIView.animate(withDuration: 0.15) { self.brightnessIndicator.alpha = 1 }
@@ -1180,22 +1401,13 @@ final class PlayerViewController: UIViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    private func showSpeedIndicator(text: String, autoHideAfter seconds: TimeInterval) {
-        speedIndicatorLabel.text = text
-        UIView.animate(withDuration: 0.2) { self.speedIndicatorContainer.alpha = 1 }
-        speedIndicatorHideWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            UIView.animate(withDuration: 0.2) { self.speedIndicatorContainer.alpha = 0 }
-        }
-        speedIndicatorHideWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
-    }
-
     // MARK: Controls visibility
 
     private func showControls() {
         controlsVisible = true
+        progressContainer.isUserInteractionEnabled = true
+        mediaOptionsContainer.isUserInteractionEnabled = true
+        volumePill.isUserInteractionEnabled = true
         // Defer to avoid mutating @Published inside a SwiftUI view-update pass
         // (e.g. when called from viewDidLoad which runs inside makeUIViewController).
         DispatchQueue.main.async { [weak self] in self?.controls.isVisible = true }
@@ -1212,6 +1424,10 @@ final class PlayerViewController: UIViewController {
 
     private func hideControls() {
         controlsVisible = false
+        // 隐藏时同时关闭交互，防止隐形进度条/按钮拦截点击导致误触 seek
+        progressContainer.isUserInteractionEnabled = false
+        mediaOptionsContainer.isUserInteractionEnabled = false
+        volumePill.isUserInteractionEnabled = false
         // Defer to avoid mutating @Published inside a SwiftUI view-update pass.
         DispatchQueue.main.async { [weak self] in self?.controls.isVisible = false }
         UIView.animate(withDuration: 0.25, delay: 0, options: .curveEaseIn) {
@@ -1314,8 +1530,43 @@ extension PlayerViewController: UIGestureRecognizerDelegate {
         return false
     }
 
+    /// 横滑只进进度微调，竖滑只进亮度/音量；开关关闭时手势直接不启动，不拦截触摸。
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let ud = UserDefaults.standard
+        if gestureRecognizer === controlPanGesture {
+            let master = (ud.object(forKey: "enableVerticalSwipe") as? Bool) ?? true
+            let bright = (ud.object(forKey: "enableSwipeBrightness") as? Bool) ?? true
+            let vol = (ud.object(forKey: "enableSwipeVolume") as? Bool) ?? true
+            guard master, bright || vol else { return false }
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: videoContainer)
+            return abs(v.y) > abs(v.x)
+        }
+        if gestureRecognizer === seekPanGesture {
+            let enabled = (ud.object(forKey: "enableSwipeSeek") as? Bool) ?? true
+            guard enabled else { return false }
+            // 仅横屏生效；需已知视频时长
+            guard view.bounds.width > view.bounds.height,
+                  cachedDuration > 0, cachedDuration.isFinite else { return false }
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: videoContainer)
+            return abs(v.x) > abs(v.y)
+        }
+        return true
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        return touch.view is UIControl == false
+        guard touch.view is UIControl == false else { return false }
+        // 防止在进度条上点按/拖动时误触发「切换控制栏显隐」「亮度滑动」「长按倍速」
+        if gestureRecognizer.view == videoContainer {
+            if controlsVisible {
+                let pInProgress = touch.location(in: progressContainer)
+                if progressContainer.bounds.contains(pInProgress) { return false }
+                let pInVolume = touch.location(in: volumePill)
+                if volumePill.bounds.contains(pInVolume) { return false }
+            }
+        }
+        return true
     }
 }
 
@@ -1398,19 +1649,28 @@ extension PlayerViewController: MPVLayerRendererDelegate {
         }
     }
     func renderer(_ renderer: MPVLayerRenderer, didBecomeTracksReady: Bool) {
+        guard !didApplyInitialSubtitle else { return }
+        let tracks = renderer.getSubtitleTracks()
+        guard !tracks.isEmpty else { return }
+        didApplyInitialSubtitle = true
+
         let saved = UserDefaults.standard.string(forKey: "lastSubtitleLang")
-        guard let saved else { return }
         if saved == "off" {
             renderer.disableSubtitles()
             return
         }
-        // Find a track whose lang code or title matches the saved value
-        let tracks = renderer.getSubtitleTracks()
-        if let match = tracks.first(where: { ($0["lang"] as? String) == saved }) {
-            let trackId = match["id"] as? Int ?? 0
-            renderer.setSubtitleTrack(trackId)
-        } else if let match = tracks.first(where: { ($0["title"] as? String) == saved }) {
-            let trackId = match["id"] as? Int ?? 0
+        if let saved,
+           let match = tracks.first(where: { ($0["lang"] as? String) == saved })
+                        ?? tracks.first(where: { ($0["title"] as? String) == saved }) {
+            renderer.setSubtitleTrack(match["id"] as? Int ?? 0)
+            return
+        }
+        // 无历史偏好或当前视频无该语言字幕时：优先中文字幕，其次第一条字幕轨道
+        let zhMatch = tracks.first { track in
+            guard let lang = (track["lang"] as? String)?.lowercased() else { return false }
+            return ["zh", "chi", "zho", "cmn"].contains(lang) || lang.hasPrefix("zh-") || lang.hasPrefix("zh_")
+        }
+        if let chosen = zhMatch ?? tracks.first, let trackId = chosen["id"] as? Int {
             renderer.setSubtitleTrack(trackId)
         }
     }
@@ -1437,9 +1697,16 @@ extension PlayerViewController: PiPControllerDelegate {
     func pipController(_ controller: PiPController, willStopPictureInPicture: Bool) {}
     func pipController(_ controller: PiPController, didStopPictureInPicture: Bool) {}
     func pipController(_ controller: PiPController, restoreUserInterfaceForPictureInPictureStop completionHandler: @escaping (Bool) -> Void) {
-        if presentedViewController != nil {
-            dismiss(animated: true) { completionHandler(true) }
+        // 恢复全屏播放器：只关闭盖在上面的子面板（如齿轮设置），不能把播放器本身 dismiss 掉
+        if let presented = presentedViewController {
+            presented.dismiss(animated: false) { [weak self] in
+                self?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                PlayerOrientation.applyToScene(self?.view.window?.windowScene)
+                completionHandler(true)
+            }
         } else {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            PlayerOrientation.applyToScene(view.window?.windowScene)
             completionHandler(true)
         }
     }

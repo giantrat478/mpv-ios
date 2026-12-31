@@ -50,6 +50,8 @@ private struct FolderView: View {
     @State private var resumeRefreshTrigger: Int = 0
     @State private var showFolderImporter: Bool = false
     @State private var folderAlertMessage: String?
+    @State private var isUnreadable: Bool = false
+    @State private var invalidItemToRemove: LinkedFolder?
     @AppStorage("BrowseIsGrid") private var isGrid: Bool = false
 
     private var hasTransfers: Bool { isRoot && !server.activeTransfers.isEmpty }
@@ -117,6 +119,17 @@ private struct FolderView: View {
             Button("好", role: .cancel) { folderAlertMessage = nil }
         } message: {
             Text(folderAlertMessage ?? "")
+        }
+        .alert(item: $invalidItemToRemove) { item in
+            Alert(
+                title: Text("绑定已失效"),
+                message: Text("「\(item.name)」的书签无法解析，文件夹可能已被删除或移动。"),
+                primaryButton: .destructive(Text("解除绑定")) {
+                    linkedFolders.remove(item)
+                    refresh()
+                },
+                secondaryButton: .cancel(Text("取消"))
+            )
         }
     }
 
@@ -196,6 +209,27 @@ private struct FolderView: View {
                                     Label("解除绑定", systemImage: "minus.circle")
                                 }
                             }
+                        } else {
+                            Button { invalidItemToRemove = item } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.badge.questionmark")
+                                        .font(.system(size: 24))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 52, height: 52)
+                                    Text("\(item.name)（已失效）")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("移除")
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) { linkedFolders.remove(item) } label: {
+                                    Label("解除绑定", systemImage: "minus.circle")
+                                }
+                            }
                         }
                     }
                 }
@@ -268,6 +302,29 @@ private struct FolderView: View {
                                         Label("解除绑定", systemImage: "minus.circle")
                                     }
                                 }
+                            } else {
+                                Button { invalidItemToRemove = item } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(Color(.secondarySystemGroupedBackground))
+                                            .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100)
+                                            .overlay(
+                                                Image(systemName: "folder.badge.questionmark")
+                                                    .font(.system(size: 34))
+                                                    .foregroundStyle(.secondary)
+                                            )
+                                        Text("\(item.name)（已失效）")
+                                            .font(.footnote)
+                                            .lineLimit(2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button(role: .destructive) { linkedFolders.remove(item) } label: {
+                                        Label("解除绑定", systemImage: "minus.circle")
+                                    }
+                                }
                             }
                         }
                     }
@@ -300,20 +357,28 @@ private struct FolderView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
         }
-        .background(Color(white: 0.06).ignoresSafeArea())
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: "folder")
+            Image(systemName: isUnreadable ? "lock.slash" : "folder")
                 .font(.system(size: 40, weight: .thin))
                 .foregroundStyle(.secondary)
-            Text(isRoot ? "未找到文件" : "此文件夹为空")
+            Text(isUnreadable ? "无法访问此文件夹" : (isRoot ? "未找到文件" : "此文件夹为空"))
                 .foregroundStyle(.secondary)
-            if isRoot {
-                Text("请通过「首页 → 打开本地文件」导入文件")
+            if isUnreadable {
+                Text("文件夹可能已被移动或删除，或访问权限已失效，请重新绑定。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+            } else if isRoot {
+                Text("请通过「首页 → 打开本地文件」或 WiFi 传输导入文件（WiFi 文件保存在 MPV 文件夹）")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
                 Button {
                     showFolderImporter = true
                 } label: {
@@ -324,13 +389,20 @@ private struct FolderView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(white: 0.06).ignoresSafeArea())
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
     }
 
     private func refresh() {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .creationDateKey, .fileSizeKey]
-        let items = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        let items: [URL]
+        do {
+            items = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+            isUnreadable = false
+        } catch {
+            items = []
+            isUnreadable = true
+        }
         var dirs: [URL] = []
         var media: [URL] = []
         for item in items {
@@ -365,9 +437,12 @@ private struct FolderView: View {
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first { $0.isKeyWindow }
-        guard let root = keyWindow?.rootViewController else { return }
+        guard var presenter = keyWindow?.rootViewController else { return }
+        while let next = presenter.presentedViewController { presenter = next }
         let vc = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        root.present(vc, animated: true)
+        vc.popoverPresentationController?.sourceView = presenter.view
+        vc.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+        presenter.present(vc, animated: true)
     }
 
     private func snapshotOrientation() {
@@ -392,7 +467,7 @@ private struct FolderView: View {
     }
 }
 
-private func sortedByName(_ urls: [URL]) -> [URL] {
+nonisolated private func sortedByName(_ urls: [URL]) -> [URL] {
     urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
 }
 
@@ -452,7 +527,7 @@ private struct FolderTile: View {
 
 // MARK: - Folder thumbnail
 
-private final class FolderThumbnailCache {
+nonisolated private final class FolderThumbnailCache {
     static let shared = FolderThumbnailCache()
     private let cache = NSCache<NSURL, UIImage>()
     func image(for url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
@@ -489,28 +564,29 @@ private struct FolderThumb: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .onAppear { loadIfNeeded() }
-    }
-
-    private func loadIfNeeded() {
-        guard image == nil else { return }
-        Task.detached(priority: .utility) {
-            guard let thumbnail = await folderThumbnail(for: url) else { return }
-            await MainActor.run { self.image = thumbnail }
+        .task(id: url) {
+            if let cached = FolderThumbnailCache.shared.image(for: url) {
+                image = cached
+                return
+            }
+            image = nil
+            if let thumbnail = await folderThumbnail(for: url), !Task.isCancelled {
+                image = thumbnail
+            }
         }
     }
 }
 
-private func folderThumbnail(for folder: URL) async -> UIImage? {
+nonisolated private func folderThumbnail(for folder: URL) async -> UIImage? {
     if let cached = FolderThumbnailCache.shared.image(for: folder) { return cached }
     let candidates = mediaCandidates(in: folder, limit: 8)
     for candidate in candidates {
-        if let cached = ThumbnailCache.shared.image(for: candidate) {
+        if let cached = ThumbnailRequester.shared.cachedImage(for: candidate) {
             FolderThumbnailCache.shared.set(cached, for: folder)
             return cached
         }
-        if let image = await generateThumbnail(for: candidate) {
-            ThumbnailCache.shared.set(image, for: candidate)
+        if Task.isCancelled { return nil }
+        if let image = await ThumbnailRequester.shared.load(for: candidate) {
             FolderThumbnailCache.shared.set(image, for: folder)
             return image
         }
@@ -518,7 +594,7 @@ private func folderThumbnail(for folder: URL) async -> UIImage? {
     return nil
 }
 
-private func mediaCandidates(in folder: URL, limit: Int) -> [URL] {
+nonisolated private func mediaCandidates(in folder: URL, limit: Int) -> [URL] {
     guard limit > 0 else { return [] }
     let fm = FileManager.default
     let keys: [URLResourceKey] = [.isDirectoryKey]
@@ -732,13 +808,6 @@ private struct MediaThumb: View {
 
 // MARK: - Thumbnail Loader/View
 
-private final class ThumbnailCache {
-    static let shared = ThumbnailCache()
-    private let cache = NSCache<NSURL, UIImage>()
-    func image(for url: URL) -> UIImage? { cache.object(forKey: url as NSURL) }
-    func set(_ image: UIImage, for url: URL) { cache.setObject(image, forKey: url as NSURL) }
-}
-
 private struct ThumbnailView: View {
     let url: URL
     @State private var image: UIImage?
@@ -756,7 +825,16 @@ private struct ThumbnailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .onAppear { loadIfNeeded() }
+        .task(id: url) {
+            if let cached = ThumbnailRequester.shared.cachedImage(for: url) {
+                image = cached
+                return
+            }
+            image = nil
+            if let thumbnail = await ThumbnailRequester.shared.load(for: url), !Task.isCancelled {
+                image = thumbnail
+            }
+        }
     }
 
     private func placeholderIcon() -> String {
@@ -765,21 +843,73 @@ private struct ThumbnailView: View {
         if type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true { return "film" }
         return "doc"
     }
+}
 
-    private func loadIfNeeded() {
-        if let cached = ThumbnailCache.shared.image(for: url) {
-            image = cached
-            return
+// MARK: - Thumbnail Request Coordinator (bounded concurrency + negative cache + dedup)
+
+nonisolated private final class ThumbnailRequester {
+    static let shared = ThumbnailRequester()
+    private let lock = NSLock()
+    private let cache = NSCache<NSString, UIImage>()
+    private var failures: [String: TimeInterval] = [:] // cacheKey -> failure timestamp
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private let semaphore = DispatchSemaphore(value: 2) // at most 2 concurrent FFmpeg/AVAsset decodes
+
+    /// Cache key includes file size and modification date so overwritten files get fresh thumbnails.
+    private func key(for url: URL) -> String {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = values?.fileSize ?? 0
+        let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        return "\(url.path)|\(size)|\(mtime)"
+    }
+
+    func cachedImage(for url: URL) -> UIImage? {
+        let k = key(for: url)
+        lock.lock()
+        defer { lock.unlock() }
+        return cache.object(forKey: k as NSString)
+    }
+
+    func load(for url: URL) async -> UIImage? {
+        let k = key(for: url)
+        lock.lock()
+        if let cached = cache.object(forKey: k as NSString) {
+            lock.unlock()
+            return cached
         }
-        Task.detached(priority: .utility) {
-            guard let thumbnail = await generateThumbnail(for: url) else { return }
-            ThumbnailCache.shared.set(thumbnail, for: url)
-            await MainActor.run { self.image = thumbnail }
+        // Negative cache (30 min): avoid re-decoding broken files every time a cell scrolls back into view
+        if let failedAt = failures[k], Date().timeIntervalSince1970 - failedAt < 1800 {
+            lock.unlock()
+            return nil
         }
+        if let existing = inFlight[k] {
+            lock.unlock()
+            return await existing.value
+        }
+        let sem = semaphore
+        let task = Task<UIImage?, Never>.detached(priority: .utility) {
+            sem.wait()
+            defer { sem.signal() }
+            return await generateThumbnail(for: url)
+        }
+        inFlight[k] = task
+        lock.unlock()
+
+        let result = await task.value
+
+        lock.lock()
+        inFlight.removeValue(forKey: k)
+        if let result {
+            cache.setObject(result, forKey: k as NSString)
+        } else {
+            failures[k] = Date().timeIntervalSince1970
+        }
+        lock.unlock()
+        return result
     }
 }
 
-private func generateThumbnail(for url: URL) async -> UIImage? {
+nonisolated private func generateThumbnail(for url: URL) async -> UIImage? {
     let type = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType) ?? nil
     let asset = AVAsset(url: url)
     let ext = url.pathExtension.lowercased()
@@ -832,7 +962,7 @@ private func generateThumbnail(for url: URL) async -> UIImage? {
     return nil
 }
 
-private func extractArtworkImage(from asset: AVAsset) -> UIImage? {
+nonisolated private func extractArtworkImage(from asset: AVAsset) -> UIImage? {
     // Try common metadata first
     if let commonItem = asset.commonMetadata.first(where: { $0.commonKey == .commonKeyArtwork }) {
         if let data = commonItem.dataValue, let img = UIImage(data: data) { return img }
@@ -858,7 +988,7 @@ private func extractArtworkImage(from asset: AVAsset) -> UIImage? {
 // Uses withCheckedContinuation so the Swift Concurrency cooperative thread is
 // suspended (not blocked) while waiting for the QLThumbnailGenerator callback,
 // avoiding the priority inversion that DispatchSemaphore.wait() would cause.
-private func quickLookThumbnail(for url: URL, size: CGSize) async -> UIImage? {
+nonisolated private func quickLookThumbnail(for url: URL, size: CGSize) async -> UIImage? {
     let scale: CGFloat = 2.0
     let request = QLThumbnailGenerator.Request(fileAt: url, size: size, scale: scale, representationTypes: .thumbnail)
     return await withCheckedContinuation { continuation in
@@ -870,7 +1000,7 @@ private func quickLookThumbnail(for url: URL, size: CGSize) async -> UIImage? {
 
 // MARK: - Media type helpers
 
-private func isPlayableMedia(_ url: URL) -> Bool {
+nonisolated private func isPlayableMedia(_ url: URL) -> Bool {
     let ext = url.pathExtension.lowercased()
     if ["mp4","m4v","mov","mkv","webm","avi","flv","wmv","ts","m2ts","3gp","3g2","ogv"].contains(ext) { return true }
     if ["mp3","m4a","aac","flac","wav","opus","ogg","oga","alac","aiff"].contains(ext) { return true }
@@ -884,7 +1014,7 @@ private func isPlayableMedia(_ url: URL) -> Bool {
 
 private func resumeKey(for url: URL) -> String { "resume_\(url.absoluteString)" }
 
-private func resumePercent(for url: URL) async -> Double? {
+nonisolated private func resumePercent(for url: URL) async -> Double? {
     let pos = UserDefaults.standard.double(forKey: resumeKey(for: url))
     guard pos > 0 else { return nil }
     let asset = AVURLAsset(url: url)
@@ -910,7 +1040,7 @@ private extension FileRow {
 
 // MARK: - Formatting helpers
 
-private func fileSizeString(_ url: URL) -> String {
+nonisolated private func fileSizeString(_ url: URL) -> String {
     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? nil
     return size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
 }
@@ -926,7 +1056,7 @@ private extension GridTile {
 
 // MARK: - FFmpeg thumbnail fallback
 
-private func ffmpegThumbnail(for url: URL, maxSize: CGFloat) -> UIImage? {
+nonisolated private func ffmpegThumbnail(for url: URL, maxSize: CGFloat) -> UIImage? {
     var inputCtx: UnsafeMutablePointer<AVFormatContext>? = nil
     guard avformat_open_input(&inputCtx, url.path, nil, nil) == 0, let fmt = inputCtx else { return nil }
     defer {
@@ -934,6 +1064,11 @@ private func ffmpegThumbnail(for url: URL, maxSize: CGFloat) -> UIImage? {
         avformat_close_input(&c)
     }
     guard avformat_find_stream_info(fmt, nil) >= 0 else { return nil }
+    // Seek to ~10% duration to avoid black intro frames (1 = AVSEEK_FLAG_BACKWARD)
+    let durationUs = fmt.pointee.duration
+    if durationUs > 0 {
+        _ = av_seek_frame(fmt, -1, durationUs / 10, 1)
+    }
     let videoIndex = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
     guard videoIndex >= 0,
           let stream = fmt.pointee.streams[Int(videoIndex)],
@@ -1007,12 +1142,16 @@ private func ffmpegThumbnail(for url: URL, maxSize: CGFloat) -> UIImage? {
     guard sws_scale_frame(sws, outFrame, frame) >= 0 else { return nil }
     guard let base = outFrame.pointee.data.0 else { return nil }
     let bytesPerRow = Int(outFrame.pointee.linesize.0)
+    guard bytesPerRow >= Int(dstW) * 4 else { return nil }
     let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-    guard let cgCtx = CGContext(
-        data: base, width: Int(dstW), height: Int(dstH),
-        bitsPerComponent: 8, bytesPerRow: bytesPerRow,
-        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo
-    ) else { return nil }
-    guard let cgImage = cgCtx.makeImage() else { return nil }
+    // Copy pixel bytes into owned Data so CGImage never references freed AVFrame memory
+    let pixelData = Data(bytes: base, count: bytesPerRow * Int(dstH))
+    guard let provider = CGDataProvider(data: pixelData as CFData),
+          let cgImage = CGImage(
+            width: Int(dstW), height: Int(dstH),
+            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmapInfo,
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+          ) else { return nil }
     return UIImage(cgImage: cgImage)
 }

@@ -65,7 +65,11 @@ final class LinkedFoldersStore: ObservableObject {
         var changed = false
         for var item in saved {
             var isStale = false
-            guard let url = try? URL(resolvingBookmarkData: item.bookmark, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &isStale) else { continue }
+            // 书签解析失败的条目仍保留在列表中，让用户能看到并解除绑定（避免永久残留无法删除）
+            guard let url = try? URL(resolvingBookmarkData: item.bookmark, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+                loaded.append(item)
+                continue
+            }
             _ = url.startAccessingSecurityScopedResource()
             resolvedURLs[item.id] = url
             if isStale,

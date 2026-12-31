@@ -14,7 +14,7 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
     // MARK: - Speed
 
     private static let minSpeed: Double = 0.25
-    private static let maxSpeed: Double = 2.0
+    private static let maxSpeed: Double = 4.0
     private var currentSpeed: Double = 1.0
 
     private let speedLabel: UILabel = {
@@ -238,8 +238,8 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
 
             title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
             title.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            // Fix title width to align slider start with Position row
-            title.widthAnchor.constraint(equalToConstant: 80),
+            // Compact label width leaves more room for the slider
+            title.widthAnchor.constraint(equalToConstant: 36),
 
             subtitleValueLabel.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             subtitleValueLabel.centerYAnchor.constraint(equalTo: row.centerYAnchor),
@@ -284,7 +284,7 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
             title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
             title.centerYAnchor.constraint(equalTo: row.centerYAnchor),
             // Match title width with Size row so both sliders align
-            title.widthAnchor.constraint(equalToConstant: 80),
+            title.widthAnchor.constraint(equalToConstant: 36),
 
             subtitlePositionLabel.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             subtitlePositionLabel.centerYAnchor.constraint(equalTo: row.centerYAnchor),
@@ -466,9 +466,9 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
 
     // Gestures settings are managed in the app Settings screen (SwiftUI), not here.
 
-    func applyStoredSpeed() {
-        let stored = (UserDefaults.standard.object(forKey: "playbackSpeed") as? Double) ?? 1.0
-        currentSpeed = clampSpeed(stored)
+    /// 打开面板时传入当前实际播放速度，避免显示历史存储值与实际播放速度不符
+    func applyInitialSpeed(_ speed: Double) {
+        currentSpeed = clampSpeed(speed)
         updateSpeedLabel()
     }
 
