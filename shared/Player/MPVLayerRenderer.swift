@@ -729,6 +729,11 @@ final class MPVLayerRenderer {
         let clamped = max(-20.0, min(20.0, seconds))
         setProperty(name: "sub-delay", value: String(clamped))
     }
+
+    func setAudioDelay(_ seconds: Double) {
+        let clamped = max(-10.0, min(10.0, seconds))
+        setProperty(name: "audio-delay", value: String(clamped))
+    }
     
     func setSubtitleMarginY(_ margin: Int) {
         setProperty(name: "sub-margin-y", value: String(margin))
@@ -756,6 +761,10 @@ final class MPVLayerRenderer {
     /// Enable or disable deinterlacing.
     func setDeinterlace(_ enabled: Bool) {
         setProperty(name: "deinterlace", value: enabled ? "yes" : "no")
+    }
+
+    func setLoopFile(_ enabled: Bool) {
+        setProperty(name: "loop-file", value: enabled ? "inf" : "no")
     }
 
     /// Set the demuxer read-ahead cache size in megabytes.

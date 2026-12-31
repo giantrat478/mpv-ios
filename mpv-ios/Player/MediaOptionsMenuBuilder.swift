@@ -8,7 +8,7 @@ enum MediaOptionsMenuBuilder {
     // MARK: - Subtitle Menu
 
     static func makeSubtitleMenu(renderer: MPVLayerRenderer) -> UIMenu {
-        UIMenu(title: "Subtitles", image: UIImage(systemName: "captions.bubble"), children: [
+        UIMenu(title: "字幕", image: UIImage(systemName: "captions.bubble"), children: [
             UIDeferredMenuElement.uncached { [weak renderer] completion in
                 guard let renderer else { completion([]); return }
                 var actions: [UIAction] = []
@@ -16,7 +16,7 @@ enum MediaOptionsMenuBuilder {
                 // Off
                 let currentSub = renderer.getCurrentSubtitleTrack()
                 let offAction = UIAction(
-                    title: "Off",
+                    title: "关闭",
                     image: currentSub == 0 ? UIImage(systemName: "checkmark") : nil
                 ) { [weak renderer] _ in
                     renderer?.disableSubtitles()
@@ -32,7 +32,7 @@ enum MediaOptionsMenuBuilder {
                     let label = track["title"] as? String
                         ?? displayLang
                         ?? langCode
-                        ?? "Track \(trackId)"
+                        ?? "轨道 \(trackId)"
                     let isSelected = currentSub == trackId
                     let action = UIAction(
                         title: label,
@@ -52,7 +52,7 @@ enum MediaOptionsMenuBuilder {
     // MARK: - Audio Menu
 
     static func makeAudioMenu(renderer: MPVLayerRenderer) -> UIMenu {
-        UIMenu(title: "Audio", image: UIImage(systemName: "speaker.wave.2"), children: [
+        UIMenu(title: "音频", image: UIImage(systemName: "speaker.wave.2"), children: [
             UIDeferredMenuElement.uncached { [weak renderer] completion in
                 guard let renderer else { completion([]); return }
                 var actions: [UIAction] = []
@@ -65,7 +65,7 @@ enum MediaOptionsMenuBuilder {
                     let label = track["title"] as? String
                         ?? displayLang
                         ?? langCode
-                        ?? "Track \(trackId)"
+                        ?? "轨道 \(trackId)"
                     let isSelected = currentAudio == trackId
                     let action = UIAction(
                         title: label,
@@ -75,7 +75,7 @@ enum MediaOptionsMenuBuilder {
                 }
 
                 if actions.isEmpty {
-                    actions.append(UIAction(title: "No audio tracks", attributes: .disabled) { _ in })
+                    actions.append(UIAction(title: "无音轨", attributes: .disabled) { _ in })
                 }
                 completion(actions)
             }
@@ -85,15 +85,15 @@ enum MediaOptionsMenuBuilder {
     // MARK: - Settings / Playback Speed Menu
 
     static func makeSettingsMenu(renderer: MPVLayerRenderer) -> UIMenu {
-        UIMenu(title: "Playback", image: UIImage(systemName: "gauge.medium"), children: [
+        UIMenu(title: "播放", image: UIImage(systemName: "gauge.medium"), children: [
             UIDeferredMenuElement.uncached { [weak renderer] completion in
                 guard let renderer else { completion([]); return }
 
                 let current = max(0.25, min(2.0, renderer.getSpeed()))
-                let header = UIAction(title: String(format: "Speed • %.2g×", current), attributes: [.disabled]) { _ in }
+                let header = UIAction(title: String(format: "速度 • %.2g×", current), attributes: [.disabled]) { _ in }
 
                 func step(_ delta: Double) -> UIAction {
-                    let title = delta < 0 ? "Slower (−0.25×)" : "Faster (+0.25×)"
+                    let title = delta < 0 ? "减速 (−0.25×)" : "加速 (+0.25×)"
                     return UIAction(title: title, image: UIImage(systemName: delta < 0 ? "minus" : "plus")) { _ in
                         let stepped = ((current + delta) * 4).rounded() / 4
                         let clamped = max(0.25, min(2.0, stepped))
@@ -102,7 +102,7 @@ enum MediaOptionsMenuBuilder {
                     }
                 }
 
-                let reset = UIAction(title: "Reset to 1.0×", image: UIImage(systemName: "arrow.uturn.left")) { _ in
+                let reset = UIAction(title: "恢复 1.0×", image: UIImage(systemName: "arrow.uturn.left")) { _ in
                     renderer.setSpeed(1.0)
                     UserDefaults.standard.set(1.0, forKey: "playbackSpeed")
                 }

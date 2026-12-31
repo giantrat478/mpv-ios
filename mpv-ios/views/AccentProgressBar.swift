@@ -23,7 +23,7 @@ struct AccentProgressBar: View {
             }
         }
         .frame(height: height)
-        .accessibilityLabel("Progress")
+        .accessibilityLabel("进度")
         .accessibilityValue("\(Int((max(0, min(1, progress))) * 100)) percent")
     }
 }

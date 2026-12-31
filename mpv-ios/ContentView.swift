@@ -23,13 +23,13 @@ struct ContentView: View {
 #if compiler(>=6.0)
             if #available(iOS 26.0, *) {
                 TabView {
-                    Tab("Home", systemImage: "house.fill") {
+                    Tab("首页", systemImage: "house.fill") {
                         HomeView()
                     }
-                    Tab("Browse", systemImage: "folder") {
+                    Tab("浏览", systemImage: "folder") {
                         BrowseView()
                     }
-                    Tab("Settings", systemImage: "gear") {
+                    Tab("设置", systemImage: "gear") {
                         SettingsView()
                     }
                 }
@@ -84,17 +84,17 @@ struct ContentView: View {
             HomeView()
                 .tabItem {
                     Image(systemName: "house.fill")
-                    Text("Home")
+                    Text("首页")
                 }
             BrowseView()
                 .tabItem {
                     Image(systemName: "folder")
-                    Text("Browse")
+                    Text("浏览")
                 }
             SettingsView()
                 .tabItem {
                     Image(systemName: "gear")
-                    Text("Settings")
+                    Text("设置")
                 }
         }
         .accentColor(Color("AccentColor"))

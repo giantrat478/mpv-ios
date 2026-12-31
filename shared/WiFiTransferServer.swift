@@ -58,7 +58,7 @@ final class WiFiTransferServer: ObservableObject {
     }
 
     var localURL: String {
-        "http://\(localIPAddress() ?? "unknown"):\(localPort)"
+        "http://\(localIPAddress() ?? "未知"):\(localPort)"
     }
 
     // MARK: - Connection accumulation
@@ -119,7 +119,7 @@ final class WiFiTransferServer: ObservableObject {
                 if let cl, cl > 0, tid == nil {
                     let newID = UUID()
                     tid = newID
-                    let name = extractFirstFilename(buffer: buf, httpBodyStart: headEnd.upperBound) ?? "Uploading\u{2026}"
+                    let name = extractFirstFilename(buffer: buf, httpBodyStart: headEnd.upperBound) ?? "正在上传\u{2026}"
                     Task { @MainActor [weak self] in
                         self?.activeTransfers.append(ActiveTransfer(id: newID, displayName: name, totalBytes: cl, progress: 0))
                     }
@@ -239,14 +239,14 @@ final class WiFiTransferServer: ObservableObject {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 self.activeTransfers.removeAll { newIDs.contains($0.id) }
             }
-            let html = responseHTML("✓ Imported \(imported) file\(imported == 1 ? "" : "s"). <a href='/'>Upload more</a>", color: "#30d158")
+            let html = responseHTML("✓ 已接收 \(imported) 个文件。<a href='/'>继续上传</a>", color: "#30d158")
             send(conn: conn, status: 200, contentType: "text/html; charset=utf-8", body: Data(html.utf8))
         } else {
             Task { @MainActor [weak self] in
                 guard let self, let tid = transferID else { return }
                 self.activeTransfers.removeAll { $0.id == tid }
             }
-            let html = responseHTML("✗ No supported files were received.", color: "#ff453a")
+            let html = responseHTML("✗ 未收到受支持的文件。", color: "#ff453a")
             send(conn: conn, status: 400, contentType: "text/html; charset=utf-8", body: Data(html.utf8))
         }
     }
@@ -307,14 +307,14 @@ final class WiFiTransferServer: ObservableObject {
     // MARK: - Upload page HTML
 
     nonisolated private func uploadPageHTML() -> String {
-        let ip = localIPAddress() ?? "your device"
+        let ip = localIPAddress() ?? "此设备"
         let port = _localPort
         let lines: [String] = [
             "<!DOCTYPE html><html>",
             "<head>",
             "<meta charset=\"utf-8\">",
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
-            "<title>mpv \u{2013} WiFi Transfer</title>",
+            "<title>mpv \u{2013} WiFi 传输</title>",
             "<style>",
             "*{box-sizing:border-box}",
             "body{margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#111;color:#eee;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:24px;text-align:center}",
@@ -335,11 +335,11 @@ final class WiFiTransferServer: ObservableObject {
             ".err .bar-fill{background:#ff453a}",
             "</style></head>",
             "<body>",
-            "<h1>WiFi Transfer</h1>",
+            "<h1>WiFi 传输</h1>",
             "<p class=\"sub\">\(ip):\(port)</p>",
             "<div class=\"drop\" id=\"drop\" onclick=\"document.getElementById('fi').click()\">",
-            "<p class=\"drop-title\">Drop video or audio files here</p>",
-            "<p class=\"drop-hint\">or tap to choose files</p>",
+            "<p class=\"drop-title\">将视频或音频文件拖到此处</p>",
+            "<p class=\"drop-hint\">或点击选择文件</p>",
             "<input type=\"file\" id=\"fi\" accept=\"video/*,audio/*,.mkv,.flac,.opus,.ogg,.m4v,.webm\" multiple>",
             "</div>",
             "<div id=\"queue\"></div>",
@@ -357,7 +357,7 @@ final class WiFiTransferServer: ObservableObject {
             "function uploadOne(f){",
             "  const card=document.createElement('div');",
             "  card.className='item';",
-            "  card.innerHTML='<div class=\"item-name\">'+f.name+'</div><div class=\"item-sub\">0 B of '+fmt(f.size)+'</div><div class=\"bar-track\"><div class=\"bar-fill\" id=\"bf_\"+encodeURIComponent(f.name)+Date.now()+Math.random().toString(36).slice(2)></div></div>';",
+            "  card.innerHTML='<div class=\"item-name\">'+f.name+'</div><div class=\"item-sub\">0 B / '+fmt(f.size)+'</div><div class=\"bar-track\"><div class=\"bar-fill\" id=\"bf_\"+encodeURIComponent(f.name)+Date.now()+Math.random().toString(36).slice(2)></div></div>';",
             "  queue.appendChild(card);",
             "  const fill=card.querySelector('.bar-fill');",
             "  const sub=card.querySelector('.item-sub');",
@@ -370,7 +370,7 @@ final class WiFiTransferServer: ObservableObject {
             "    if(!e.lengthComputable)return;",
             "    const pct=e.loaded/e.total*100;",
             "    fill.style.width=pct+'%';",
-            "    sub.textContent=fmt(e.loaded)+' of '+fmt(f.size);",
+            "    sub.textContent=fmt(e.loaded)+' / '+fmt(f.size);",
             "  };",
             "  xhr.onload=()=>{",
             "    fill.style.width='100%';",
@@ -378,7 +378,7 @@ final class WiFiTransferServer: ObservableObject {
             "    card.classList.add('ok');",
             "    setTimeout(()=>{card.style.transition='opacity .4s';card.style.opacity='0';setTimeout(()=>card.remove(),400);},1000);",
             "  };",
-            "  xhr.onerror=()=>{card.classList.add('err');sub.textContent='Failed';};",
+            "  xhr.onerror=()=>{card.classList.add('err');sub.textContent='上传失败';};",
             "  xhr.send(fd);",
             "}",
             "</script></body></html>"

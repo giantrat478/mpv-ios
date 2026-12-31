@@ -53,14 +53,14 @@ struct HomeView: View {
                 VStack(spacing: 14) {
                     HomeActionButton(
                         symbol: "folder.fill",
-                        label: "Open Local File"
+                        label: "打开本地文件"
                     ) {
                         isFilePickerPresented = true
                     }
 
                     HomeActionButton(
                         symbol: "link",
-                        label: "Play URL"
+                        label: "播放链接"
                     ) {
                         urlInput = ""
                         isURLEntryPresented = true
@@ -207,7 +207,7 @@ private struct URLEntrySheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("Enter URL")
+            Text("输入链接")
                 .font(.headline)
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -237,7 +237,7 @@ private struct URLEntrySheet: View {
                             .font(.system(size: 15))
                             .foregroundStyle(Color("AccentColor"))
                     }
-                    .accessibilityLabel("Paste from Clipboard")
+                    .accessibilityLabel("从剪贴板粘贴")
                 }
             }
             .padding(.horizontal, 16)
@@ -262,7 +262,7 @@ private struct URLEntrySheet: View {
             }
 
             Button(action: tryConfirm) {
-                Text("Play")
+                Text("播放")
                     .font(.system(size: 16, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)

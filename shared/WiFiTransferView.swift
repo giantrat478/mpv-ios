@@ -21,7 +21,7 @@ struct WiFiTransferView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
-                        Text("Address copied to clipboard")
+                        Text("地址已复制到剪贴板")
                             .font(.subheadline.weight(.medium))
                     }
                     .padding(.vertical, 10)
@@ -45,12 +45,12 @@ struct WiFiTransferView: View {
                 }
                 .padding(.bottom, 20)
 
-                Text(server.isRunning ? "WiFi Transfer Active" : "WiFi Transfer")
+                Text(server.isRunning ? "WiFi 传输已开启" : "WiFi 传输")
                     .font(.title2.bold())
 
                 Text(server.isRunning
-                     ? "Open the address below in any browser on the same network"
-                     : "Start the server to transfer files from another device")
+                     ? "在同一网络下的任意浏览器中打开下面的地址"
+                     : "启动服务器后，可从其他设备传输文件")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -70,7 +70,7 @@ struct WiFiTransferView: View {
                         Button {
                             copyURL()
                         } label: {
-                            Label(copied ? "Copied!" : "Copy Address", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            Label(copied ? "已复制！" : "复制地址", systemImage: copied ? "checkmark" : "doc.on.doc")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(copied ? .green : .accentColor)
                         }
@@ -90,7 +90,7 @@ struct WiFiTransferView: View {
                 Button {
                     if server.isRunning { server.stop() } else { server.start() }
                 } label: {
-                    Text(server.isRunning ? "Stop Server" : "Start Server")
+                    Text(server.isRunning ? "停止服务器" : "启动服务器")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
@@ -101,7 +101,7 @@ struct WiFiTransferView: View {
                 .padding(.horizontal, 24)
                 .padding(.bottom, 12)
 
-                Text("Files are saved to Documents/MPV")
+                Text("文件保存到 Documents/MPV")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .padding(.bottom, 24)
@@ -115,7 +115,7 @@ struct WiFiTransferView: View {
 #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button("完成") {
                         server.stop()
                         dismiss()
                     }

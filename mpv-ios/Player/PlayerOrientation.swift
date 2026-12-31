@@ -7,20 +7,34 @@ import UIKit
 /// orientation delegates here.
 enum PlayerOrientation {
 
-    // ── What the player prefers when it first appears ──────────────────────
+    // ── Runtime override set by the in-player rotate button ────────────
+    /// When non-nil, the player stays locked to this mask until the
+    /// player is dismissed or the user taps the rotate button again.
+    private static var runtimeOverride: UIInterfaceOrientationMask?
+
+    static func setRuntimeOverride(_ mask: UIInterfaceOrientationMask?) {
+        runtimeOverride = mask
+    }
+
+    // ── What the player prefers when it first appears ──────────────────
     /// The orientation the player requests on appearance (and on foreground resume).
     static var preferredOnEntry: UIInterfaceOrientationMask {
-        isLandscapeLocked ? .landscape : []   // [] = don't force, follow device
+        if let override = runtimeOverride { return override }
+        return isLandscapeLocked ? .landscape : []   // [] = don't force, follow device
     }
 
     /// The single orientation used for `preferredInterfaceOrientationForPresentation`.
     static var preferredPresentation: UIInterfaceOrientation {
-        isLandscapeLocked ? .landscapeRight : .unknown
+        if let override = runtimeOverride {
+            return override == .portrait ? .portrait : .landscapeRight
+        }
+        return isLandscapeLocked ? .landscapeRight : .unknown
     }
 
     // ── What orientations the player supports while it's on screen ──────────
     static var supported: UIInterfaceOrientationMask {
-        isLandscapeLocked ? .landscape : .all
+        if let override = runtimeOverride { return override }
+        return isLandscapeLocked ? .landscape : .all
     }
 
     // ── Convenience: push geometry update on the given scene ───────────────

@@ -112,9 +112,9 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
         subtitleSlider.addTarget(self, action: #selector(subtitleSliderChanged(_:)), for: .valueChanged)
 
         let stack = UIStackView(arrangedSubviews: [
-            makeSectionHeader("PLAYBACK"),
+            makeSectionHeader("播放"),
             makeSpeedRow(),
-            makeSectionHeader("SUBTITLE"),
+            makeSectionHeader("字幕"),
             makeSubtitleRow(),
             makeSubtitlePositionRow(),
             makeSubtitleDelayRow(),
@@ -193,7 +193,7 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
     }
 
     private func makeSpeedRow() -> UIView {
-        let row = GlassStepperRow(iconSystemName: "clock", title: "Speed", valueLabel: speedLabel, valueWidth: 60)
+        let row = GlassStepperRow(iconSystemName: "clock", title: "速度", valueLabel: speedLabel, valueWidth: 60)
         row.translatesAutoresizingMaskIntoConstraints = false
         row.heightAnchor.constraint(equalToConstant: 44).isActive = true
         row.minusButton.addTarget(self, action: #selector(minusTapped), for: .touchUpInside)
@@ -202,7 +202,7 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
     }
 
     private func makeSubtitleDelayRow() -> UIView {
-        let row = GlassStepperRow(iconSystemName: "timer", title: "Delay", valueLabel: subtitleDelayLabel, valueWidth: 60)
+        let row = GlassStepperRow(iconSystemName: "timer", title: "延迟", valueLabel: subtitleDelayLabel, valueWidth: 60)
         row.translatesAutoresizingMaskIntoConstraints = false
         row.heightAnchor.constraint(equalToConstant: 44).isActive = true
         row.minusButton.addTarget(self, action: #selector(subDelayMinusTapped), for: .touchUpInside)
@@ -222,7 +222,7 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
         
         let title = UILabel()
         title.translatesAutoresizingMaskIntoConstraints = false
-        title.text = "Size"
+        title.text = "大小"
         title.font = .systemFont(ofSize: 15, weight: .regular)
         title.textColor = .label
 
@@ -264,7 +264,7 @@ final class PlayerSettingsViewController: UIViewController, UIPopoverPresentatio
 
         let title = UILabel()
         title.translatesAutoresizingMaskIntoConstraints = false
-        title.text = "Position"
+        title.text = "位置"
         title.font = .systemFont(ofSize: 15, weight: .regular)
         title.textColor = .label
 

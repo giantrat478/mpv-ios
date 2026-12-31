@@ -369,9 +369,30 @@ final class PlayerViewController: UIViewController {
         return b
     }()
 
+    private lazy var orientationButton: UIButton = {
+        let b = UIButton(type: .system)
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.tintColor = .white
+        b.addTarget(self, action: #selector(toggleOrientationTapped), for: .touchUpInside)
+        return b
+    }()
+
+    private var orientationButtonSymbol = ""
+
+    private func updateOrientationButtonIcon() {
+        let isLandscape = view.bounds.width > view.bounds.height
+        let symbol = isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate"
+        guard symbol != orientationButtonSymbol else { return }
+        orientationButtonSymbol = symbol
+        let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+        let img = UIImage(systemName: symbol, withConfiguration: cfg) ?? UIImage(systemName: "arrow.clockwise", withConfiguration: cfg)
+        orientationButton.setImage(img, for: .normal)
+    }
+
     // MARK: Controls model
 
     private let controls: PlayerControlsModel
+    private var orientationRequestToken = 0
 
     // MARK: State
 
@@ -484,7 +505,7 @@ final class PlayerViewController: UIViewController {
         pipController = PiPController(sampleBufferDisplayLayer: displayLayer)
         pipController?.delegate = self
 
-        let preset = PlayerPreset(id: .sdrRec709, title: "Default", summary: "", stream: nil, commands: [])
+        let preset = PlayerPreset(id: .sdrRec709, title: "默认", summary: "", stream: nil, commands: [])
         renderer.load(url: initialURL, with: preset)
 
         NotificationCenter.default.addObserver(self, selector: #selector(appDidEnterBackground),
@@ -512,10 +533,14 @@ final class PlayerViewController: UIViewController {
         super.viewDidAppear(animated)
         PlayerOrientation.applyToScene(view.window?.windowScene)
         setNeedsUpdateOfSupportedInterfaceOrientations()
+        let keepOn = (UserDefaults.standard.object(forKey: "keepScreenOn") as? Bool) ?? true
+        UIApplication.shared.isIdleTimerDisabled = keepOn
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        UIApplication.shared.isIdleTimerDisabled = false
+        PlayerOrientation.setRuntimeOverride(nil)
         // Save position for resume-where-left-off
         let shouldResume = (UserDefaults.standard.object(forKey: "resumePlayback") as? Bool) ?? true
         if shouldResume && cachedDuration > 0 {
@@ -539,6 +564,7 @@ final class PlayerViewController: UIViewController {
         }
         CATransaction.commit()
         updateSubtitleZoomAdaption()
+        updateOrientationButtonIcon()
     }
 
     deinit {
@@ -560,9 +586,22 @@ final class PlayerViewController: UIViewController {
 
     private func setupLayout() {
         view.addSubview(videoContainer)
+        let fillDefault = (UserDefaults.standard.object(forKey: "defaultFillVideo") as? Bool) ?? false
+        isZoomFill = fillDefault
         displayLayer.frame = videoContainer.bounds
-        displayLayer.videoGravity = .resizeAspect
+        displayLayer.videoGravity = fillDefault ? .resizeAspectFill : .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
+        // HDR display mode (CALayer.preferredDynamicRange, iOS 26+)
+        switch (UserDefaults.standard.string(forKey: "hdrDynamicRange") ?? "automatic") {
+        case "high":
+            displayLayer.preferredDynamicRange = .high
+        case "constrainedHigh":
+            displayLayer.preferredDynamicRange = .constrainedHigh
+        case "standard":
+            displayLayer.preferredDynamicRange = .standard
+        default:
+            displayLayer.preferredDynamicRange = .automatic
+        }
         videoContainer.layer.addSublayer(displayLayer)
 
         videoContainer.addSubview(controlsOverlayView)
@@ -582,7 +621,7 @@ final class PlayerViewController: UIViewController {
         brightnessIndicator.contentView.addSubview(brightStack)
 
         // Button stack inside the media options pill
-        let buttonStack = UIStackView(arrangedSubviews: [subtitleButton, audioButton, gearButton])
+        let buttonStack = UIStackView(arrangedSubviews: [subtitleButton, audioButton, orientationButton, gearButton])
         buttonStack.translatesAutoresizingMaskIntoConstraints = false
         buttonStack.axis = .horizontal
         buttonStack.distribution = .fillEqually
@@ -668,7 +707,7 @@ final class PlayerViewController: UIViewController {
             mediaOptionsContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             mediaOptionsContainer.bottomAnchor.constraint(equalTo: progressContainer.topAnchor, constant: -8),
             mediaOptionsContainer.heightAnchor.constraint(equalToConstant: 44),
-            mediaOptionsContainer.widthAnchor.constraint(equalToConstant: 140),
+            mediaOptionsContainer.widthAnchor.constraint(equalToConstant: 184),
 
             mediaGlassView.topAnchor.constraint(equalTo: mediaOptionsContainer.topAnchor),
             mediaGlassView.leadingAnchor.constraint(equalTo: mediaOptionsContainer.leadingAnchor),
@@ -859,6 +898,31 @@ final class PlayerViewController: UIViewController {
         renderer.seek(by: Double(controls.skipForward))
     }
 
+    @objc private func toggleOrientationTapped() {
+        guard view.window?.windowScene != nil else { return }
+        let isLandscape = view.bounds.width > view.bounds.height
+        PlayerOrientation.setRuntimeOverride(isLandscape ? .portrait : .landscape)
+        orientationRequestToken += 1
+        let token = orientationRequestToken
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        parent?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, token == self.orientationRequestToken, let scene = self.view.window?.windowScene else { return }
+            self.setNeedsUpdateOfSupportedInterfaceOrientations()
+            PlayerOrientation.applyToScene(scene)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, token == self.orientationRequestToken, let scene = self.view.window?.windowScene else { return }
+            let nowLandscape = self.view.bounds.width > self.view.bounds.height
+            let wantLandscape = PlayerOrientation.supported != .portrait
+            if nowLandscape != wantLandscape {
+                self.setNeedsUpdateOfSupportedInterfaceOrientations()
+                PlayerOrientation.applyToScene(scene)
+            }
+        }
+    }
+
     // MARK: - Stored settings
 
     private func applyStoredSettings() {
@@ -891,6 +955,15 @@ final class PlayerViewController: UIViewController {
         if let agent = ud.string(forKey: "networkUserAgent"), !agent.isEmpty {
             renderer.setUserAgent(agent)
         }
+        // Loop current file (default off)
+        let loopEnabled = (ud.object(forKey: "loopPlayback") as? Bool) ?? false
+        renderer.setLoopFile(loopEnabled)
+        // Subtitle delay (default 0)
+        let subDelay = (ud.object(forKey: "subtitleDelaySeconds") as? Double) ?? 0.0
+        renderer.setSubtitleDelay(subDelay)
+        // Audio delay (default 0)
+        let audioDelay = (ud.object(forKey: "audioDelaySeconds") as? Double) ?? 0.0
+        renderer.setAudioDelay(audioDelay)
     }
 
     @objc private func closeTapped() {
@@ -1307,8 +1380,14 @@ extension PlayerViewController: MPVLayerRendererDelegate {
             self.controls.isInitialLoading = false
         }
         let ud = UserDefaults.standard
-        // Apply default playback speed
-        let speed = (ud.object(forKey: "defaultSpeed") as? Double) ?? 1.0
+        // Apply default playback speed (or last used speed when enabled)
+        let rememberSpeed = (ud.object(forKey: "rememberSpeed") as? Bool) ?? false
+        let speed: Double
+        if rememberSpeed, ud.object(forKey: "playbackSpeed") != nil {
+            speed = ud.double(forKey: "playbackSpeed")
+        } else {
+            speed = (ud.object(forKey: "defaultSpeed") as? Double) ?? 1.0
+        }
         if speed != 1.0 { renderer.setSpeed(speed) }
         // Resume where left off
         let shouldResume = (ud.object(forKey: "resumePlayback") as? Bool) ?? true
