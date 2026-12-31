@@ -847,13 +847,46 @@ private struct ThumbnailView: View {
 
 // MARK: - Thumbnail Request Coordinator (bounded concurrency + negative cache + dedup)
 
+/// Async-safe counting gate; replaces DispatchSemaphore.wait() inside async tasks.
+private actor ThumbnailGate {
+    private var available: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { available = max(1, limit) }
+
+    func acquire() async {
+        if available > 0 {
+            available -= 1
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            available += 1
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 nonisolated private final class ThumbnailRequester {
     static let shared = ThumbnailRequester()
     private let lock = NSLock()
     private let cache = NSCache<NSString, UIImage>()
     private var failures: [String: TimeInterval] = [:] // cacheKey -> failure timestamp
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
-    private let semaphore = DispatchSemaphore(value: 2) // at most 2 concurrent FFmpeg/AVAsset decodes
+    private let gate = ThumbnailGate(limit: 2) // at most 2 concurrent FFmpeg/AVAsset decodes
+
+    private enum LoadStart {
+        case cached(UIImage)
+        case failed
+        case pending(Task<UIImage?, Never>)
+        case started(Task<UIImage?, Never>)
+    }
 
     /// Cache key includes file size and modification date so overwritten files get fresh thumbnails.
     private func key(for url: URL) -> String {
@@ -870,42 +903,56 @@ nonisolated private final class ThumbnailRequester {
         return cache.object(forKey: k as NSString)
     }
 
-    func load(for url: URL) async -> UIImage? {
-        let k = key(for: url)
+    /// Synchronous so NSLock is never touched directly from an async context.
+    private func beginLoad(key k: String, url: URL) -> LoadStart {
         lock.lock()
+        defer { lock.unlock() }
         if let cached = cache.object(forKey: k as NSString) {
-            lock.unlock()
-            return cached
+            return .cached(cached)
         }
         // Negative cache (30 min): avoid re-decoding broken files every time a cell scrolls back into view
         if let failedAt = failures[k], Date().timeIntervalSince1970 - failedAt < 1800 {
-            lock.unlock()
-            return nil
+            return .failed
         }
         if let existing = inFlight[k] {
-            lock.unlock()
-            return await existing.value
+            return .pending(existing)
         }
-        let sem = semaphore
+        let gate = self.gate
         let task = Task<UIImage?, Never>.detached(priority: .utility) {
-            sem.wait()
-            defer { sem.signal() }
-            return await generateThumbnail(for: url)
+            await gate.acquire()
+            let image = await generateThumbnail(for: url)
+            await gate.release()
+            return image
         }
         inFlight[k] = task
-        lock.unlock()
+        return .started(task)
+    }
 
-        let result = await task.value
-
+    private func finishLoad(key k: String, result: UIImage?) {
         lock.lock()
+        defer { lock.unlock() }
         inFlight.removeValue(forKey: k)
         if let result {
             cache.setObject(result, forKey: k as NSString)
         } else {
             failures[k] = Date().timeIntervalSince1970
         }
-        lock.unlock()
-        return result
+    }
+
+    func load(for url: URL) async -> UIImage? {
+        let k = key(for: url)
+        switch beginLoad(key: k, url: url) {
+        case .cached(let image):
+            return image
+        case .failed:
+            return nil
+        case .pending(let task):
+            return await task.value
+        case .started(let task):
+            let result = await task.value
+            finishLoad(key: k, result: result)
+            return result
+        }
     }
 }
 
@@ -1012,7 +1059,7 @@ nonisolated private func isPlayableMedia(_ url: URL) -> Bool {
 
 // MARK: - Resume helpers
 
-private func resumeKey(for url: URL) -> String { "resume_\(url.absoluteString)" }
+nonisolated private func resumeKey(for url: URL) -> String { "resume_\(url.absoluteString)" }
 
 nonisolated private func resumePercent(for url: URL) async -> Double? {
     let pos = UserDefaults.standard.double(forKey: resumeKey(for: url))
@@ -1143,7 +1190,7 @@ nonisolated private func ffmpegThumbnail(for url: URL, maxSize: CGFloat) -> UIIm
     guard let base = outFrame.pointee.data.0 else { return nil }
     let bytesPerRow = Int(outFrame.pointee.linesize.0)
     guard bytesPerRow >= Int(dstW) * 4 else { return nil }
-    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
     // Copy pixel bytes into owned Data so CGImage never references freed AVFrame memory
     let pixelData = Data(bytes: base, count: bytesPerRow * Int(dstH))
     guard let provider = CGDataProvider(data: pixelData as CFData),

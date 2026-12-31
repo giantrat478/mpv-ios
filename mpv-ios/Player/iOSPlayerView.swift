@@ -509,6 +509,7 @@ final class PlayerViewController: UIViewController {
     }()
     private let seekTrackView: UIView = {
         let v = UIView()
+        v.translatesAutoresizingMaskIntoConstraints = false
         v.backgroundColor = UIColor.white.withAlphaComponent(0.25)
         v.layer.cornerRadius = 1.5
         v.clipsToBounds = false
@@ -651,8 +652,7 @@ final class PlayerViewController: UIViewController {
     }
 
     deinit {
-        PlayerOrientation.setRuntimeOverride(nil)
-        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+        Task { @MainActor in UIApplication.shared.isIdleTimerDisabled = false }
         pipController?.delegate = nil
         if pipController?.isPictureInPictureActive == true { pipController?.stopPictureInPicture() }
         pipController?.invalidate()

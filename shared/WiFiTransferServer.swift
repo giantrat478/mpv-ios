@@ -19,7 +19,7 @@ struct ActiveTransfer: Identifiable {
 /// Per-connection upload state. Only accessed on WiFiTransferServer.queue.
 /// Owns a temporary raw-body file so memory usage stays bounded (~64 KB) regardless of video size.
 /// Cleans up the temporary file automatically on deinit.
-nonisolated private final class UploadSession {
+nonisolated private final class UploadSession: @unchecked Sendable {
     let id = UUID()
     let conn: NWConnection
     let contentLength: Int
@@ -187,8 +187,9 @@ final class WiFiTransferServer: ObservableObject {
             session.transferRegistered = true
             let sid = session.id
             let total = session.contentLength
+            let displayName = initialName
             Task { @MainActor [weak self] in
-                self?.activeTransfers.append(ActiveTransfer(id: sid, displayName: initialName, totalBytes: total, progress: 0))
+                self?.activeTransfers.append(ActiveTransfer(id: sid, displayName: displayName, totalBytes: total, progress: 0))
             }
 
             // Body bytes may already be buffered after \r\n\r\n
@@ -299,31 +300,36 @@ final class WiFiTransferServer: ObservableObject {
                 failureReason = "缺少 multipart boundary"
             }
 
+            let savedFiles = saved
+            let skippedCount = skipped
+            let failReason = failureReason
+            let sessionID = session.id
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.activeTransfers.removeAll { $0.id == session.id }
+                self.activeTransfers.removeAll { $0.id == sessionID }
                 // Release session (deinit removes temp body file)
-                self.queue.async { self.sessions.removeValue(forKey: session.id) }
+                self.queue.async { self.sessions.removeValue(forKey: sessionID) }
 
-                if !saved.isEmpty {
-                    self.importedCount += saved.count
+                if !savedFiles.isEmpty {
+                    self.importedCount += savedFiles.count
                     var newIDs: [UUID] = []
-                    for (url, name) in saved {
+                    for (url, name) in savedFiles {
                         let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                         let newID = UUID()
                         newIDs.append(newID)
                         self.activeTransfers.append(ActiveTransfer(id: newID, displayName: name, totalBytes: bytes, progress: 1.0, savedURL: url))
                     }
+                    let idsToRemove = newIDs
                     Task { @MainActor [weak self] in
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
-                        self?.activeTransfers.removeAll { newIDs.contains($0.id) }
+                        self?.activeTransfers.removeAll { idsToRemove.contains($0.id) }
                     }
 
-                    let extra = skipped > 0 ? "（跳过 \(skipped) 个不支持的文件）" : ""
-                    let msg = "已接收 \(saved.count) 个文件\(extra)"
+                    let extra = skippedCount > 0 ? "（跳过 \(skippedCount) 个不支持的文件）" : ""
+                    let msg = "已接收 \(savedFiles.count) 个文件\(extra)"
                     self.send(conn: conn, status: 200, contentType: "text/plain; charset=utf-8", body: Data(msg.utf8))
                 } else {
-                    let msg = failureReason ?? (skipped > 0 ? "未收到受支持的文件（仅支持常见音视频格式）" : "未收到受支持的文件")
+                    let msg = failReason ?? (skippedCount > 0 ? "未收到受支持的文件（仅支持常见音视频格式）" : "未收到受支持的文件")
                     self.send(conn: conn, status: 400, contentType: "text/plain; charset=utf-8", body: Data(msg.utf8))
                 }
             }
