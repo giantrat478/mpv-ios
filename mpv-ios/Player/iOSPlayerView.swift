@@ -737,10 +737,10 @@ final class PlayerViewController: UIViewController {
             speedIndicatorLabel.trailingAnchor.constraint(equalTo: speedIndicatorContainer.contentView.trailingAnchor, constant: -14),
             speedIndicatorLabel.centerYAnchor.constraint(equalTo: speedIndicatorContainer.contentView.centerYAnchor),
 
-            // Progress pill — moved to the top, below the close / PiP buttons
+            // Progress pill — back at the bottom, above the safe-area inset
             progressContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             progressContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            progressContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 68),
+            progressContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
             progressContainer.heightAnchor.constraint(equalToConstant: 44),
 
             progressGlassView.topAnchor.constraint(equalTo: progressContainer.topAnchor),
@@ -751,10 +751,10 @@ final class PlayerViewController: UIViewController {
             positionLabel.leadingAnchor.constraint(equalTo: progressContainer.leadingAnchor, constant: 14),
             positionLabel.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
 
-            // File title — just below the progress bar, left-aligned
-            fileTitleLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            // File title — above progress bar, left-aligned
+            fileTitleLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             fileTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            fileTitleLabel.topAnchor.constraint(equalTo: progressContainer.bottomAnchor, constant: 6),
+            fileTitleLabel.bottomAnchor.constraint(equalTo: progressContainer.topAnchor, constant: -6),
 
             durationLabel.trailingAnchor.constraint(equalTo: progressContainer.trailingAnchor, constant: -14),
             durationLabel.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
@@ -764,9 +764,9 @@ final class PlayerViewController: UIViewController {
             scrubber.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
             scrubber.heightAnchor.constraint(equalToConstant: 20),
 
-            // Media options pill — trailing-aligned, bottom-right corner
+            // Media options pill — trailing-aligned, sits just above the progress bar
             mediaOptionsContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            mediaOptionsContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            mediaOptionsContainer.bottomAnchor.constraint(equalTo: progressContainer.topAnchor, constant: -8),
             mediaOptionsContainer.heightAnchor.constraint(equalToConstant: 44),
             mediaOptionsContainer.widthAnchor.constraint(equalToConstant: 184),
 
@@ -792,9 +792,9 @@ final class PlayerViewController: UIViewController {
             brightnessIconView.heightAnchor.constraint(equalToConstant: 16),
             brightnessIndicatorLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
-            // Seek indicator — centered slightly above middle
+            // Seek indicator — centered at the top, below the close / PiP buttons
             seekIndicatorContainer.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
-            seekIndicatorContainer.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor, constant: -40),
+            seekIndicatorContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 68),
             seekIndicatorContainer.widthAnchor.constraint(equalToConstant: 236),
             seekIndicatorContainer.heightAnchor.constraint(equalToConstant: 58),
             seekStack.leadingAnchor.constraint(equalTo: seekIndicatorContainer.contentView.leadingAnchor, constant: 16),
@@ -1248,6 +1248,7 @@ final class PlayerViewController: UIViewController {
         case .began:
             endSeekDelayWorkItem?.cancel()
             isSeeking = true
+            controls.isScrubbing = true
             seekIndicatorHideWorkItem?.cancel()
             seekIndicatorHideWorkItem = nil
             seekStartActualPosition = cachedPosition
@@ -1327,6 +1328,8 @@ final class PlayerViewController: UIViewController {
 
     private func finishSeekPan(hideDelay: TimeInterval) {
         endSeekDelayWorkItem?.cancel()
+        // 松手/取消时恢复中间三个按钮
+        controls.isScrubbing = false
         let seekDone = DispatchWorkItem { [weak self] in self?.isSeeking = false }
         endSeekDelayWorkItem = seekDone
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: seekDone)
