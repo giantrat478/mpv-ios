@@ -34,6 +34,30 @@ private struct PlayerItem: Identifiable {
     var id: String { url.absoluteString }
 }
 
+private struct MoveRequest: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+nonisolated private enum BrowseSortKey: String, CaseIterable, Identifiable {
+    case name, date, size
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .name: return "名称"
+        case .date: return "日期"
+        case .size: return "大小"
+        }
+    }
+    var systemImage: String {
+        switch self {
+        case .name: return "textformat"
+        case .date: return "calendar"
+        case .size: return "externaldrive"
+        }
+    }
+}
+
 // MARK: - Folder browser
 
 private struct FolderView: View {
@@ -53,6 +77,15 @@ private struct FolderView: View {
     @State private var isUnreadable: Bool = false
     @State private var invalidItemToRemove: LinkedFolder?
     @AppStorage("BrowseIsGrid") private var isGrid: Bool = false
+    @AppStorage("BrowseSortKey") private var sortKey: BrowseSortKey = .name
+    @AppStorage("BrowseSortAscending") private var sortAscending: Bool = true
+
+    @State private var showNewFolderAlert = false
+    @State private var newFolderName = ""
+    @State private var renameTarget: URL?
+    @State private var renameText = ""
+    @State private var moveRequest: MoveRequest?
+    @State private var folderToDelete: URL?
 
     private var hasTransfers: Bool { isRoot && !server.activeTransfers.isEmpty }
     private var hasLinkedFolders: Bool { isRoot && !linkedFolders.items.isEmpty }
@@ -131,6 +164,46 @@ private struct FolderView: View {
                 secondaryButton: .cancel(Text("取消"))
             )
         }
+        .onChange(of: sortKey) { _ in refresh() }
+        .onChange(of: sortAscending) { _ in refresh() }
+        .alert("新建文件夹", isPresented: $showNewFolderAlert) {
+            TextField("文件夹名称", text: $newFolderName)
+            Button("取消", role: .cancel) { newFolderName = "" }
+            Button("创建") {
+                createFolder(named: newFolderName)
+                newFolderName = ""
+            }
+        }
+        .alert("重命名", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )) {
+            TextField("新名称", text: $renameText)
+            Button("取消", role: .cancel) { renameTarget = nil }
+            Button("确定") {
+                if let target = renameTarget { rename(target, to: renameText) }
+                renameTarget = nil
+            }
+        } message: {
+            Text("重命名「\(renameTarget?.lastPathComponent ?? "")」")
+        }
+        .alert("删除文件夹？", isPresented: Binding(
+            get: { folderToDelete != nil },
+            set: { if !$0 { folderToDelete = nil } }
+        )) {
+            Button("取消", role: .cancel) { folderToDelete = nil }
+            Button("删除", role: .destructive) {
+                if let target = folderToDelete { deleteFolder(target) }
+                folderToDelete = nil
+            }
+        } message: {
+            Text("将删除「\(folderToDelete?.lastPathComponent ?? "")」及其中所有内容，无法恢复。")
+        }
+        .sheet(item: $moveRequest) { request in
+            MoveDestinationView(target: request.url) { destination in
+                move(request.url, to: destination)
+            }
+        }
     }
 
     private var wifiMenu: some View {
@@ -177,10 +250,28 @@ private struct FolderView: View {
             Button { refresh() } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
+            if !isExternal {
+                Button {
+                    newFolderName = ""
+                    showNewFolderAlert = true
+                } label: {
+                    Label("新建文件夹", systemImage: "folder.badge.plus")
+                }
+            }
             Divider()
             Picker("视图", selection: $isGrid) {
                 Label("列表", systemImage: "list.bullet").tag(false)
                 Label("网格", systemImage: "square.grid.2x2").tag(true)
+            }
+            Divider()
+            Picker("排序方式", selection: $sortKey) {
+                ForEach(BrowseSortKey.allCases) { key in
+                    Label(key.title, systemImage: key.systemImage).tag(key)
+                }
+            }
+            Picker("排序方向", selection: $sortAscending) {
+                Label("升序", systemImage: "arrow.up").tag(true)
+                Label("降序", systemImage: "arrow.down").tag(false)
             }
         } label: {
             Image(systemName: "ellipsis.circle")
@@ -236,9 +327,21 @@ private struct FolderView: View {
             }
             Section {
                 ForEach(folders, id: \.self) { folder in
-                    NavigationLink(destination: FolderView(url: folder, isRoot: false, server: server, linkedFolders: linkedFolders, isExternal: isExternal)) {
-                        FolderRow(url: folder)
-                    }
+                    folderListLink(folder)
+                        .contextMenu {
+                            if !isExternal {
+                                Button { beginRename(folder) } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                                Button { moveRequest = MoveRequest(url: folder) } label: {
+                                    Label("移动到…", systemImage: "folder")
+                                }
+                                Divider()
+                                Button(role: .destructive) { folderToDelete = folder } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
                 }
                 ForEach(files, id: \.self) { file in
                     FileRow(url: file, refreshTrigger: resumeRefreshTrigger)
@@ -246,6 +349,13 @@ private struct FolderView: View {
                         .onTapGesture { open(file) }
                         .contextMenu {
                             if !isExternal {
+                                Button { beginRename(file) } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                                Button { moveRequest = MoveRequest(url: file) } label: {
+                                    Label("移动到…", systemImage: "folder")
+                                }
+                                Divider()
                                 Button(role: .destructive) { delete(file) } label: {
                                     Label("删除", systemImage: "trash")
                                 }
@@ -334,16 +444,35 @@ private struct FolderView: View {
             }
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(folders, id: \.self) { folder in
-                    NavigationLink(destination: FolderView(url: folder, isRoot: false, server: server, linkedFolders: linkedFolders, isExternal: isExternal)) {
-                        FolderTile(url: folder)
-                    }
-                    .buttonStyle(.plain)
+                    folderGridLink(folder)
+                        .contextMenu {
+                            if !isExternal {
+                                Button { beginRename(folder) } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                                Button { moveRequest = MoveRequest(url: folder) } label: {
+                                    Label("移动到…", systemImage: "folder")
+                                }
+                                Divider()
+                                Button(role: .destructive) { folderToDelete = folder } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
                 }
                 ForEach(files, id: \.self) { file in
                     GridTile(url: file, refreshTrigger: resumeRefreshTrigger)
+                        .contentShape(Rectangle())
                         .onTapGesture { open(file) }
                         .contextMenu {
                             if !isExternal {
+                                Button { beginRename(file) } label: {
+                                    Label("重命名", systemImage: "pencil")
+                                }
+                                Button { moveRequest = MoveRequest(url: file) } label: {
+                                    Label("移动到…", systemImage: "folder")
+                                }
+                                Divider()
                                 Button(role: .destructive) { delete(file) } label: {
                                     Label("删除", systemImage: "trash")
                                 }
@@ -414,12 +543,98 @@ private struct FolderView: View {
             }
         }
         folders = sortedByName(dirs)
-        files = sortedByName(media)
+        files = sortedFiles(media, by: sortKey, ascending: sortAscending)
+    }
+
+    private func folderListLink(_ folder: URL) -> some View {
+        NavigationLink(destination: FolderView(url: folder, isRoot: false, server: server, linkedFolders: linkedFolders, isExternal: isExternal)) {
+            FolderRow(url: folder)
+        }
+    }
+
+    private func folderGridLink(_ folder: URL) -> some View {
+        NavigationLink(destination: FolderView(url: folder, isRoot: false, server: server, linkedFolders: linkedFolders, isExternal: isExternal)) {
+            FolderTile(url: folder)
+        }
+        .buttonStyle(.plain)
     }
 
     private func open(_ fileURL: URL) {
         snapshotOrientation()
         playerURL = PlayerItem(url: fileURL)
+    }
+
+    private func beginRename(_ item: URL) {
+        renameText = item.lastPathComponent
+        renameTarget = item
+    }
+
+    private func rename(_ item: URL, to newName: String) {
+        guard !isExternal else { return }
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != item.lastPathComponent else { return }
+        guard !name.contains("/"), !name.contains(":") else {
+            folderAlertMessage = "名称不能包含「/」或「:」"
+            return
+        }
+        let dest = item.deletingLastPathComponent().appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            folderAlertMessage = "已存在同名项目：\(name)"
+            return
+        }
+        do {
+            try FileManager.default.moveItem(at: item, to: dest)
+            refresh()
+        } catch {
+            folderAlertMessage = "重命名失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func createFolder(named rawName: String) {
+        guard !isExternal else { return }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        guard !name.contains("/"), !name.contains(":") else {
+            folderAlertMessage = "名称不能包含「/」或「:」"
+            return
+        }
+        let dest = url.appendingPathComponent(name, isDirectory: true)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            folderAlertMessage = "已存在同名项目：\(name)"
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
+            refresh()
+        } catch {
+            folderAlertMessage = "新建失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func move(_ item: URL, to destDir: URL) {
+        guard !isExternal else { return }
+        let dest = destDir.appendingPathComponent(item.lastPathComponent)
+        if dest.standardizedFileURL.path == item.standardizedFileURL.path { return }
+        if FileManager.default.fileExists(atPath: dest.path) {
+            folderAlertMessage = "目标位置已存在同名项目：\(item.lastPathComponent)"
+            return
+        }
+        do {
+            try FileManager.default.moveItem(at: item, to: dest)
+            refresh()
+        } catch {
+            folderAlertMessage = "移动失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func deleteFolder(_ folder: URL) {
+        guard !isExternal else { return }
+        do {
+            try FileManager.default.removeItem(at: folder)
+            refresh()
+        } catch {
+            folderAlertMessage = "删除失败：\(error.localizedDescription)"
+        }
     }
 
     private func delete(_ fileURL: URL) {
@@ -469,6 +684,36 @@ private struct FolderView: View {
 
 nonisolated private func sortedByName(_ urls: [URL]) -> [URL] {
     urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+}
+
+nonisolated private func fileSizeBytes(_ url: URL) -> Int64 {
+    Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+}
+
+nonisolated private func fileDate(_ url: URL) -> Date {
+    let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+    return values?.creationDate ?? values?.contentModificationDate ?? .distantPast
+}
+
+nonisolated private func sortedFiles(_ urls: [URL], by key: BrowseSortKey, ascending: Bool) -> [URL] {
+    urls.sorted { a, b in
+        let primary: ComparisonResult
+        switch key {
+        case .name:
+            let r = a.lastPathComponent.localizedStandardCompare(b.lastPathComponent)
+            return ascending ? r == .orderedAscending : r == .orderedDescending
+        case .date:
+            let da = fileDate(a), db = fileDate(b)
+            primary = da == db ? .orderedSame : (da < db ? .orderedAscending : .orderedDescending)
+        case .size:
+            let sa = fileSizeBytes(a), sb = fileSizeBytes(b)
+            primary = sa == sb ? .orderedSame : (sa < sb ? .orderedAscending : .orderedDescending)
+        }
+        if primary == .orderedSame {
+            return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
+        }
+        return ascending ? primary == .orderedAscending : primary == .orderedDescending
+    }
 }
 
 // MARK: - Folder rows / tiles
@@ -1201,4 +1446,110 @@ nonisolated private func ffmpegThumbnail(for url: URL, maxSize: CGFloat) -> UIIm
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
           ) else { return nil }
     return UIImage(cgImage: cgImage)
+}
+
+// MARK: - Move destination picker
+
+private struct MoveDestinationView: View {
+    let target: URL
+    let onPick: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var current: URL
+    @State private var subfolders: [URL] = []
+
+    init(target: URL, onPick: @escaping (URL) -> Void) {
+        self.target = target
+        self.onPick = onPick
+        _current = State(initialValue: documentsDirectory())
+    }
+
+    private var isTargetDirectory: Bool {
+        (try? target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+    }
+
+    private var parentPath: String {
+        target.deletingLastPathComponent().standardizedFileURL.path
+    }
+
+    private var canPickHere: Bool {
+        let cur = current.standardizedFileURL.path
+        if cur == parentPath { return false }
+        if isTargetDirectory {
+            let t = target.standardizedFileURL.path
+            if cur == t || cur.hasPrefix(t + "/") { return false }
+        }
+        return true
+    }
+
+    private var pickTitle: String {
+        let cur = current.standardizedFileURL.path
+        if cur == parentPath { return "已在当前目录" }
+        if !canPickHere { return "不能移动到自身或其子目录" }
+        return "移动到「\(current.lastPathComponent)」"
+    }
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section {
+                    Button {
+                        guard canPickHere else { return }
+                        onPick(current)
+                        dismiss()
+                    } label: {
+                        Label(pickTitle, systemImage: "folder.fill.badge.plus")
+                    }
+                    .disabled(!canPickHere)
+                } footer: {
+                    Text(current.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Section("子文件夹") {
+                    if subfolders.isEmpty {
+                        Text("没有子文件夹")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(subfolders, id: \.self) { folder in
+                            Button {
+                                current = folder
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(folder.lastPathComponent)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("移动到…")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .onAppear(perform: loadSubfolders)
+            .onChange(of: current) { _ in loadSubfolders() }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func loadSubfolders() {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey]
+        let items = (try? fm.contentsOfDirectory(at: current, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        let targetPath = target.standardizedFileURL.path
+        subfolders = items
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false }
+            .filter { !(isTargetDirectory && $0.standardizedFileURL.path == targetPath) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
 }
